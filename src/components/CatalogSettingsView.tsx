@@ -34,6 +34,7 @@ interface CatalogSettingsViewProps {
   onImportBackup: (snapshot: LocalDatabaseSnapshot) => void;
   onLoadManualBaseline: () => void;
   authRole?: AuthRole;
+  authMode?: 'server' | 'browser';
   sessionToken?: string | null;
   onNotify?: (text: string, tone?: 'ok' | 'err') => void;
 }
@@ -56,6 +57,7 @@ export const CatalogSettingsView: React.FC<CatalogSettingsViewProps> = ({
   onImportBackup,
   onLoadManualBaseline,
   authRole,
+  authMode = 'server',
   sessionToken,
   onNotify,
 }) => {
@@ -135,6 +137,7 @@ export const CatalogSettingsView: React.FC<CatalogSettingsViewProps> = ({
     <div className="space-y-6">
       {authRole === 'admin' && sessionToken && (
         <PharmacyUsersPanel
+          authMode={authMode}
           sessionToken={sessionToken}
           onNotify={(text, tone) => onNotify?.(text, tone)}
         />

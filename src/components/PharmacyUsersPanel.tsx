@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { KeyRound, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import {
+  browserCreatePharmacist,
+  browserDeletePharmacist,
+  browserListPharmacists,
+  browserUpdatePharmacist,
+} from '../lib/localAuth';
 import { ManagedPharmacistRecord, PHARMACIES, PharmacyId } from '../types/pharmacies';
 
 interface PharmacyUsersPanelProps {
+  authMode?: 'server' | 'browser';
   sessionToken: string;
   onNotify: (text: string, tone?: 'ok' | 'err') => void;
 }
 
 export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
+  authMode = 'server',
   sessionToken,
   onNotify,
 }) => {
@@ -25,6 +33,10 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
   const [resetPassword, setResetPassword] = useState('');
 
   const loadUsers = useCallback(async () => {
+    if (authMode === 'browser') {
+      setUsers(browserListPharmacists());
+      return;
+    }
     try {
       setLoading(true);
       const resp = await fetch('/api/admin/users', {
@@ -41,7 +53,7 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [sessionToken, onNotify]);
+  }, [authMode, sessionToken, onNotify]);
 
   useEffect(() => {
     loadUsers();
@@ -50,6 +62,34 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUsername.trim() || !newPassword) return;
+    if (authMode === 'browser') {
+      try {
+        setCreating(true);
+        const result = await browserCreatePharmacist({
+          pharmacyId: newPharmacyId,
+          displayName: newDisplayName.trim(),
+          username: newUsername.trim(),
+          password: newPassword,
+        });
+        if (!result.ok) {
+          onNotify(result.error, 'err');
+          return;
+        }
+        setNewDisplayName('');
+        setNewUsername('');
+        setNewPassword('');
+        onNotify(`Created account for ${result.user.pharmacyName}.`);
+        await loadUsers();
+      } catch (err) {
+        onNotify(
+          err instanceof Error && err.message ? err.message : 'Could not create pharmacist account.',
+          'err'
+        );
+      } finally {
+        setCreating(false);
+      }
+      return;
+    }
     try {
       setCreating(true);
       const resp = await fetch('/api/admin/users', {
@@ -83,6 +123,16 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
   };
 
   const handleToggleActive = async (rec: ManagedPharmacistRecord) => {
+    if (authMode === 'browser') {
+      const result = await browserUpdatePharmacist(rec.id, { active: !rec.active });
+      if (!result.ok) {
+        onNotify(result.error, 'err');
+        return;
+      }
+      onNotify(`${rec.displayName} ${!rec.active ? 'activated' : 'disabled'}.`);
+      await loadUsers();
+      return;
+    }
     try {
       const resp = await fetch(`/api/admin/users/${encodeURIComponent(rec.id)}`, {
         method: 'PATCH',
@@ -109,6 +159,17 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
       onNotify('New password must be at least 6 characters.', 'err');
       return;
     }
+    if (authMode === 'browser') {
+      const result = await browserUpdatePharmacist(id, { password: resetPassword });
+      if (!result.ok) {
+        onNotify(result.error, 'err');
+        return;
+      }
+      setResetTargetId(null);
+      setResetPassword('');
+      onNotify('Password updated successfully.');
+      return;
+    }
     try {
       const resp = await fetch(`/api/admin/users/${encodeURIComponent(id)}`, {
         method: 'PATCH',
@@ -132,6 +193,16 @@ export const PharmacyUsersPanel: React.FC<PharmacyUsersPanelProps> = ({
   };
 
   const handleDelete = async (rec: ManagedPharmacistRecord) => {
+    if (authMode === 'browser') {
+      const result = browserDeletePharmacist(rec.id);
+      if (!result.ok) {
+        onNotify(result.error, 'err');
+        return;
+      }
+      onNotify(`Removed ${rec.username} from ${rec.pharmacyName}.`);
+      await loadUsers();
+      return;
+    }
     try {
       const resp = await fetch(`/api/admin/users/${encodeURIComponent(rec.id)}`, {
         method: 'DELETE',

@@ -10,9 +10,15 @@ import {
   User,
 } from 'lucide-react';
 import loginBgImage from '../assets/images/pharmacy_login_bg_1797844050458.jpg';
+import {
+  browserLogin,
+  browserSetupAdmin,
+  createBrowserMathChallenge,
+} from '../lib/localAuth';
 import { AuthUser, PHARMACIES, PharmacyId } from '../types/pharmacies';
 
 interface LoginViewProps {
+  authMode: 'server' | 'browser';
   adminConfigured: boolean;
   serverError?: string | null;
   onRetryServer?: () => void;
@@ -24,10 +30,18 @@ interface ServerChallenge {
   question: string;
 }
 
+interface BrowserChallenge {
+  id: string;
+  a: number;
+  b: number;
+  question: string;
+}
+
 const MARQUEE_SEGMENT =
   'Daily Expense Sheet Module   •   A project of Nfe Digital Services   •   Powered by nfe.academy   •   Muhammad Asif 0312-6710516 (WhatsApp)';
 
 export const LoginView: React.FC<LoginViewProps> = ({
+  authMode,
   adminConfigured,
   serverError,
   onRetryServer,
@@ -41,19 +55,31 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [challenge, setChallenge] = useState<ServerChallenge | null>(null);
+  const [browserChallenge, setBrowserChallenge] = useState<BrowserChallenge>(() =>
+    createBrowserMathChallenge()
+  );
   const [challengeAnswer, setChallengeAnswer] = useState('');
   const [challengeLoading, setChallengeLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const isFirstRunSetup = !adminConfigured;
+  const activeChallengeQuestion =
+    authMode === 'browser' ? browserChallenge.question : (challenge?.question ?? null);
+  const hasActiveChallenge = authMode === 'browser' ? true : Boolean(challenge?.challengeId);
 
   const loadChallenge = useCallback(async () => {
+    setChallengeAnswer('');
+    if (authMode === 'browser') {
+      setBrowserChallenge(createBrowserMathChallenge());
+      return;
+    }
     try {
       setChallengeLoading(true);
-      setChallengeAnswer('');
       const resp = await fetch('/api/auth/challenge', { cache: 'no-store' });
       if (!resp.ok) return;
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) return;
       const data = (await resp.json().catch(() => null)) as ServerChallenge | null;
       if (data?.challengeId && data?.question) {
         setChallenge(data);
@@ -63,7 +89,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } finally {
       setChallengeLoading(false);
     }
-  }, []);
+  }, [authMode]);
 
   useEffect(() => {
     if (!isFirstRunSetup) {
@@ -94,8 +120,70 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setErrorMsg('Passwords do not match.');
         return;
       }
-    } else if (!challenge?.challengeId || challengeAnswer.trim() === '') {
+    } else if (!hasActiveChallenge || challengeAnswer.trim() === '') {
       setErrorMsg('Please solve the security check.');
+      return;
+    }
+
+    if (authMode === 'browser') {
+      try {
+        setSubmitting(true);
+        if (isFirstRunSetup) {
+          const result = await browserSetupAdmin({
+            username: cleanUser,
+            displayName: displayName.trim(),
+            password,
+          });
+          if (!result.ok) {
+            setErrorMsg(result.error);
+            if (result.error.toLowerCase().includes('already configured') && onRetryServer) {
+              onRetryServer();
+            }
+            return;
+          }
+          setPassword('');
+          setConfirmPassword('');
+          setChallengeAnswer('');
+          onAuthenticated(result.token, result.user);
+          return;
+        }
+
+        if (Number(challengeAnswer.trim()) !== browserChallenge.a + browserChallenge.b) {
+          setErrorMsg('Incorrect security check answer. Please try again.');
+          setBrowserChallenge(createBrowserMathChallenge());
+          setChallengeAnswer('');
+          return;
+        }
+
+        const result = await browserLogin({
+          scope: mode,
+          pharmacyId: mode === 'pharmacy' ? selectedPharmacyId : undefined,
+          username: cleanUser,
+          password,
+        });
+        if (!result.ok) {
+          setErrorMsg(result.error);
+          setBrowserChallenge(createBrowserMathChallenge());
+          setChallengeAnswer('');
+          return;
+        }
+        setPassword('');
+        setConfirmPassword('');
+        setChallengeAnswer('');
+        onAuthenticated(result.token, result.user);
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to complete sign-in in this browser.'
+        );
+        if (!isFirstRunSetup) {
+          setBrowserChallenge(createBrowserMathChallenge());
+          setChallengeAnswer('');
+        }
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -375,8 +463,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setChallengeAnswer(e.target.value.replace(/[^0-9]/g, ''));
                     setErrorMsg('');
                   }}
-                  placeholder={challenge?.question ?? 'Loading security check...'}
-                  aria-label={challenge?.question ?? 'Security check'}
+                  placeholder={activeChallengeQuestion ?? 'Loading security check...'}
+                  aria-label={activeChallengeQuestion ?? 'Security check'}
                   className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-white focus:outline-none placeholder:text-slate-500 font-mono tabular-nums"
                 />
                 <button
@@ -415,7 +503,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || (!isFirstRunSetup && !challenge)}
+              disabled={submitting || (!isFirstRunSetup && !hasActiveChallenge)}
               className="w-full py-2 px-4 text-[13px] font-semibold text-white bg-[#0D8A65] hover:bg-[#0A7253] disabled:opacity-60 rounded-lg shadow-sm transition-colors cursor-pointer"
             >
               {submitting
