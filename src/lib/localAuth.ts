@@ -178,14 +178,6 @@ export function isBrowserAdminConfigured(): boolean {
   return Boolean(readRegistry().admin);
 }
 
-export function createBrowserMathChallenge(): { id: string; a: number; b: number; question: string } {
-  const arr = new Uint8Array(2);
-  crypto.getRandomValues(arr);
-  const a = (arr[0] % 8) + 2;
-  const b = (arr[1] % 8) + 1;
-  return { id: randomId('chl'), a, b, question: `What is ${a} + ${b} = ?` };
-}
-
 export async function browserSetupAdmin(input: {
   username: string;
   displayName: string;

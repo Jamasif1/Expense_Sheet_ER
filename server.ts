@@ -62,40 +62,8 @@ interface RateBucket {
   resetAtMs: number;
 }
 
-interface MathChallengeRecord {
-  answer: number;
-  expiresAtMs: number;
-}
-
-const CHALLENGE_TTL_MS = 1000 * 60 * 5; // 5 minutes
 const sessions = new Map<string, SessionRecord>();
 const loginBuckets = new Map<string, RateBucket>();
-const mathChallenges = new Map<string, MathChallengeRecord>();
-
-function issueMathChallenge(): { challengeId: string; question: string } {
-  if (mathChallenges.size > 2000) {
-    const oldestKey = mathChallenges.keys().next().value;
-    if (oldestKey) mathChallenges.delete(oldestKey);
-  }
-  const a = crypto.randomInt(2, 10);
-  const b = crypto.randomInt(1, 9);
-  const challengeId = crypto.randomBytes(16).toString('base64url');
-  mathChallenges.set(challengeId, {
-    answer: a + b,
-    expiresAtMs: Date.now() + CHALLENGE_TTL_MS,
-  });
-  return { challengeId, question: `What is ${a} + ${b} = ?` };
-}
-
-function consumeMathChallenge(challengeId: unknown, rawAnswer: unknown): boolean {
-  if (typeof challengeId !== 'string' || !challengeId) return false;
-  const record = mathChallenges.get(challengeId);
-  mathChallenges.delete(challengeId); // Single-use: always consume immediately
-  if (!record || Date.now() > record.expiresAtMs) return false;
-  const answerStr = typeof rawAnswer === 'string' ? rawAnswer.trim() : String(rawAnswer ?? '').trim();
-  if (!/^\d{1,3}$/.test(answerStr)) return false;
-  return Number(answerStr) === record.answer;
-}
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -252,9 +220,6 @@ setInterval(() => {
   for (const [key, bucket] of loginBuckets.entries()) {
     if (now > bucket.resetAtMs) loginBuckets.delete(key);
   }
-  for (const [cid, rec] of mathChallenges.entries()) {
-    if (now > rec.expiresAtMs) mathChallenges.delete(cid);
-  }
 }, 1000 * 60 * 10).unref();
 
 interface AuthedRequest extends Request {
@@ -327,11 +292,6 @@ async function startServer(): Promise<void> {
       adminConfigured: isAdminConfigured(),
       authRequired: true,
     });
-  });
-
-  // Issues a real one-time server-verified math challenge
-  app.get('/api/auth/challenge', (_req, res) => {
-    res.json(issueMathChallenge());
   });
 
   // One-time first-run admin setup when no admin exists yet
@@ -415,14 +375,6 @@ async function startServer(): Promise<void> {
 
     if (!username || !password) {
       res.status(400).json({ error: 'Please enter both username and password.' });
-      return;
-    }
-
-    if (!consumeMathChallenge(req.body?.challengeId, req.body?.challengeAnswer)) {
-      res.status(400).json({
-        error: 'Security check answer is incorrect or expired. Please try again.',
-        challenge: issueMathChallenge(),
-      });
       return;
     }
 
