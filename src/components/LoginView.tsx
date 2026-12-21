@@ -10,11 +10,9 @@ import {
   User,
 } from 'lucide-react';
 import loginBgImage from '../assets/images/pharmacy_login_bg_1797844050458.jpg';
-import { browserLogin, browserSetupAdmin } from '../lib/localAuth';
 import { AuthUser, PHARMACIES, PharmacyId } from '../types/pharmacies';
 
 interface LoginViewProps {
-  authMode: 'server' | 'browser';
   adminConfigured: boolean;
   serverError?: string | null;
   onRetryServer?: () => void;
@@ -39,7 +37,6 @@ const MARQUEE_SEGMENT =
   'Daily Expense Sheet Module   •   A project of Nfe Digital Services   •   Powered by nfe.academy   •   Muhammad Asif 0312-6710516 (WhatsApp)';
 
 export const LoginView: React.FC<LoginViewProps> = ({
-  authMode,
   adminConfigured,
   serverError,
   onRetryServer,
@@ -96,56 +93,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
-    if (authMode === 'browser') {
-      try {
-        setSubmitting(true);
-        if (isFirstRunSetup) {
-          const result = await browserSetupAdmin({
-            username: cleanUser,
-            displayName: displayName.trim(),
-            password,
-          });
-          if (!result.ok) {
-            setErrorMsg(result.error);
-            if (result.error.toLowerCase().includes('already configured') && onRetryServer) {
-              onRetryServer();
-            }
-            return;
-          }
-          setPassword('');
-          setConfirmPassword('');
-          refreshMathCheck();
-          onAuthenticated(result.token, result.user);
-          return;
-        }
-
-        const result = await browserLogin({
-          scope: mode,
-          pharmacyId: mode === 'pharmacy' ? selectedPharmacyId : undefined,
-          username: cleanUser,
-          password,
-        });
-        if (!result.ok) {
-          setErrorMsg(result.error);
-          refreshMathCheck();
-          return;
-        }
-        setPassword('');
-        setConfirmPassword('');
-        refreshMathCheck();
-        onAuthenticated(result.token, result.user);
-      } catch (err) {
-        setErrorMsg(
-          err instanceof Error && err.message
-            ? err.message
-            : 'Unable to complete sign-in in this browser.'
-        );
-        if (!isFirstRunSetup) refreshMathCheck();
-      } finally {
-        setSubmitting(false);
-      }
-      return;
-    }
 
     try {
       setSubmitting(true);
