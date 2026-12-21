@@ -3,7 +3,9 @@ import {
   Building2,
   Eye,
   EyeOff,
+  Keyboard,
   Lock,
+  RefreshCw,
   ShieldCheck,
   User,
 } from 'lucide-react';
@@ -17,6 +19,20 @@ interface LoginViewProps {
   serverError?: string | null;
   onRetryServer?: () => void;
   onAuthenticated: (token: string, user: AuthUser) => void;
+}
+
+interface MathCheck {
+  a: number;
+  b: number;
+  question: string;
+}
+
+function createMathCheck(): MathCheck {
+  const bytes = new Uint8Array(2);
+  crypto.getRandomValues(bytes);
+  const a = (bytes[0] % 8) + 2;
+  const b = (bytes[1] % 8) + 1;
+  return { a, b, question: `What is ${a} + ${b} = ?` };
 }
 
 const MARQUEE_SEGMENT =
@@ -36,10 +52,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [mathCheck, setMathCheck] = useState<MathCheck>(() => createMathCheck());
+  const [mathAnswer, setMathAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const isFirstRunSetup = !adminConfigured;
+
+  const refreshMathCheck = () => {
+    setMathCheck(createMathCheck());
+    setMathAnswer('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -64,6 +87,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setErrorMsg('Passwords do not match.');
         return;
       }
+    } else if (
+      mathAnswer.trim() === '' ||
+      Number(mathAnswer.trim()) !== mathCheck.a + mathCheck.b
+    ) {
+      setErrorMsg('Please solve the security check correctly.');
+      refreshMathCheck();
+      return;
     }
 
     if (authMode === 'browser') {
@@ -84,6 +114,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           }
           setPassword('');
           setConfirmPassword('');
+          refreshMathCheck();
           onAuthenticated(result.token, result.user);
           return;
         }
@@ -96,10 +127,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
         });
         if (!result.ok) {
           setErrorMsg(result.error);
+          refreshMathCheck();
           return;
         }
         setPassword('');
         setConfirmPassword('');
+        refreshMathCheck();
         onAuthenticated(result.token, result.user);
       } catch (err) {
         setErrorMsg(
@@ -107,6 +140,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             ? err.message
             : 'Unable to complete sign-in in this browser.'
         );
+        if (!isFirstRunSetup) refreshMathCheck();
       } finally {
         setSubmitting(false);
       }
@@ -152,18 +186,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
           onRetryServer();
           return;
         }
+        if (!isFirstRunSetup) refreshMathCheck();
         return;
       }
 
       if (payload.token && payload.user) {
         setPassword('');
         setConfirmPassword('');
+        refreshMathCheck();
         onAuthenticated(payload.token as string, payload.user as AuthUser);
       } else {
         setErrorMsg('Unexpected response from server.');
       }
     } catch {
       setErrorMsg('Unable to reach the server. Please try again.');
+      if (!isFirstRunSetup) refreshMathCheck();
     } finally {
       setSubmitting(false);
     }
@@ -343,7 +380,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </button>
             </div>
 
-            {isFirstRunSetup && (
+            {isFirstRunSetup ? (
               <div className="flex items-stretch rounded-lg border border-slate-300 bg-[#F3F7FD] overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
                 <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
                   <Lock className="w-3.5 h-3.5" />
@@ -359,6 +396,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   aria-label="Confirm password"
                   className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
                 />
+              </div>
+            ) : (
+              <div className="flex items-stretch rounded-lg border border-slate-300 bg-white overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
+                <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-slate-50/60">
+                  <Keyboard className="w-3.5 h-3.5" />
+                </span>
+                <input
+                  id="login-captcha"
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  autoComplete="off"
+                  value={mathAnswer}
+                  onChange={(e) => {
+                    setMathAnswer(e.target.value.replace(/[^0-9]/g, ''));
+                    setErrorMsg('');
+                  }}
+                  placeholder={mathCheck.question}
+                  aria-label={mathCheck.question}
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-white focus:outline-none placeholder:text-slate-500 font-mono tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={refreshMathCheck}
+                  className="px-2.5 text-slate-400 hover:text-teal-700 focus:outline-none cursor-pointer"
+                  title="New question"
+                  aria-label="Refresh security question"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
@@ -401,6 +468,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setMode((m) => (m === 'pharmacy' ? 'admin' : 'pharmacy'));
                     setErrorMsg('');
                     setPassword('');
+                    refreshMathCheck();
                   }}
                   className="font-medium text-[#0B6FA4] hover:text-[#08537C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
