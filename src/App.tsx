@@ -86,6 +86,7 @@ export default function App() {
 function AuthGate() {
   const [statusLoading, setStatusLoading] = useState(true);
   const [adminConfigured, setAdminConfigured] = useState(true);
+  const [serverError, setServerError] = useState<string | null>(null);
   // Session token & user kept strictly in JS memory (never localStorage/sessionStorage)
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
@@ -94,10 +95,27 @@ function AuthGate() {
 
   const fetchAuthStatus = useCallback(async () => {
     try {
-      const resp = await fetch('/api/auth/status');
-      const data = await resp.json().catch(() => ({}));
-      setAdminConfigured(Boolean(data.adminConfigured));
+      const resp = await fetch('/api/auth/status', { cache: 'no-store' });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('application/json')) {
+        setServerError(
+          `Authentication server unavailable (HTTP ${resp.status}). Make sure the app is running with its server (npm run dev / npm start).`
+        );
+        setAdminConfigured(true);
+        return;
+      }
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data.adminConfigured !== 'boolean') {
+        setServerError('Authentication server returned an unexpected response.');
+        setAdminConfigured(true);
+        return;
+      }
+      setServerError(null);
+      setAdminConfigured(data.adminConfigured);
     } catch {
+      setServerError(
+        'Cannot reach the authentication server. Start the local server with npm run dev or check your connection.'
+      );
       setAdminConfigured(true);
     } finally {
       setStatusLoading(false);
@@ -142,6 +160,8 @@ function AuthGate() {
     return (
       <LoginView
         adminConfigured={adminConfigured}
+        serverError={serverError}
+        onRetryServer={fetchAuthStatus}
         onAuthenticated={handleAuthenticated}
       />
     );

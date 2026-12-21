@@ -374,8 +374,18 @@ async function startServer(): Promise<void> {
       createdAtIso: new Date().toISOString(),
     };
 
-    store.admin = adminRecord;
-    writeStore(store);
+    try {
+      store.admin = adminRecord;
+      writeStore(store);
+    } catch (err) {
+      store.admin = null;
+      console.error('Failed to persist admin account:', err);
+      res.status(500).json({
+        error:
+          'Unable to save admin account on server storage. Set ADMIN_USERNAME and ADMIN_PASSCODE in Secrets/.env to lock in your single admin.',
+      });
+      return;
+    }
 
     const authUser: AuthUser = {
       id: adminRecord.id,
@@ -658,6 +668,16 @@ async function startServer(): Promise<void> {
   // Reject unknown API routes with JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Ensure API errors always return JSON instead of HTML stack traces
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      console.error('API error:', err);
+      res.status(500).json({ error: 'Internal server error. Please try again.' });
+      return;
+    }
+    next(err);
   });
 
   if (!IS_PROD) {

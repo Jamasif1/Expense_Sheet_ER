@@ -14,6 +14,8 @@ import { AuthUser, PHARMACIES, PharmacyId } from '../types/pharmacies';
 
 interface LoginViewProps {
   adminConfigured: boolean;
+  serverError?: string | null;
+  onRetryServer?: () => void;
   onAuthenticated: (token: string, user: AuthUser) => void;
 }
 
@@ -27,6 +29,8 @@ const MARQUEE_SEGMENT =
 
 export const LoginView: React.FC<LoginViewProps> = ({
   adminConfigured,
+  serverError,
+  onRetryServer,
   onAuthenticated,
 }) => {
   const [mode, setMode] = useState<'pharmacy' | 'admin'>('pharmacy');
@@ -123,9 +127,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
         body: JSON.stringify(body),
       });
 
-      const payload = await resp.json().catch(() => ({}));
+      const contentType = resp.headers.get('content-type') || '';
+      const payload = contentType.includes('application/json')
+        ? await resp.json().catch(() => ({}))
+        : {};
       if (!resp.ok) {
-        setErrorMsg(payload.error || 'Sign-in failed. Please verify your details.');
+        const fallbackMsg = !contentType.includes('application/json')
+          ? `Server error (HTTP ${resp.status}). The backend API is not responding — please check that the server is running.`
+          : resp.status === 409
+            ? 'Admin account is already configured. Refreshing to sign-in...'
+            : 'Sign-in failed. Please verify your details.';
+        setErrorMsg(payload.error || fallbackMsg);
+        if (resp.status === 409 && onRetryServer) {
+          onRetryServer();
+          return;
+        }
         if (!isFirstRunSetup) {
           if (payload.challenge?.challengeId && payload.challenge?.question) {
             setChallenge(payload.challenge as ServerChallenge);
@@ -376,12 +392,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
-            {errorMsg && (
+            {(serverError || errorMsg) && (
               <div
                 role="alert"
-                className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5"
+                className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2"
               >
-                {errorMsg}
+                <span>{errorMsg || serverError}</span>
+                {serverError && onRetryServer && !errorMsg && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRetryServer();
+                      if (!isFirstRunSetup) loadChallenge();
+                    }}
+                    className="font-semibold underline shrink-0 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             )}
 
