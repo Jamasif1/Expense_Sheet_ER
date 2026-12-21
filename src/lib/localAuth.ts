@@ -267,22 +267,41 @@ export async function browserLogin(input: {
   const acct = reg.pharmacists.find(
     (p) => p.pharmacyId === input.pharmacyId && p.usernameLower === usernameLower
   );
-  if (!acct || !acct.active || !(await verifyPassword(input.password, acct.password))) {
-    return { ok: false, error: 'Invalid username or password for the selected pharmacy.' };
+  if (acct && acct.active && (await verifyPassword(input.password, acct.password))) {
+    return {
+      ok: true,
+      token: randomId('sess'),
+      user: {
+        id: acct.id,
+        username: acct.username,
+        displayName: acct.displayName,
+        role: 'pharmacist',
+        pharmacyId: acct.pharmacyId,
+        pharmacyName: PHARMACY_MAP[acct.pharmacyId].name,
+      },
+    };
   }
 
-  return {
-    ok: true,
-    token: randomId('sess'),
-    user: {
-      id: acct.id,
-      username: acct.username,
-      displayName: acct.displayName,
-      role: 'pharmacist',
-      pharmacyId: acct.pharmacyId,
-      pharmacyName: PHARMACY_MAP[acct.pharmacyId].name,
-    },
-  };
+  if (reg.admin) {
+    const validAdminUser = constantTimeEqualHex(usernameLower, reg.admin.usernameLower);
+    const validAdminPass = await verifyPassword(input.password, reg.admin.password);
+    if (validAdminUser && validAdminPass) {
+      return {
+        ok: true,
+        token: randomId('sess'),
+        user: {
+          id: reg.admin.id,
+          username: reg.admin.username,
+          displayName: reg.admin.displayName,
+          role: 'admin',
+          pharmacyId: null,
+          pharmacyName: 'All Pharmacies (Admin)',
+        },
+      };
+    }
+  }
+
+  return { ok: false, error: 'Invalid username or password for the selected pharmacy.' };
 }
 
 export function browserListPharmacists(): ManagedPharmacistRecord[] {

@@ -378,20 +378,12 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (scope === 'admin') {
-      if (!isAdminConfigured()) {
-        res.status(400).json({ error: 'Admin account has not been configured yet.' });
-        return;
-      }
-
-      const usernameLower = username.toLowerCase();
-      let matchedAdmin: AuthUser | null = null;
-
+    const matchAdminAccount = (usernameLower: string, rawPassword: string): AuthUser | null => {
       if (hasEnvAdmin()) {
         const envUser = process.env.ADMIN_USERNAME!.trim().toLowerCase();
         const envPass = process.env.ADMIN_PASSCODE!;
-        if (safeEqualStrings(usernameLower, envUser) && safeEqualStrings(password, envPass)) {
-          matchedAdmin = {
+        if (safeEqualStrings(usernameLower, envUser) && safeEqualStrings(rawPassword, envPass)) {
+          return {
             id: 'adm_env',
             username: process.env.ADMIN_USERNAME!.trim(),
             displayName: 'Pharmacy Administrator',
@@ -400,12 +392,14 @@ async function startServer(): Promise<void> {
             pharmacyName: 'All Pharmacies (Admin)',
           };
         }
-      } else if (store.admin) {
+        return null;
+      }
+      if (store.admin) {
         if (
           safeEqualStrings(usernameLower, store.admin.usernameLower) &&
-          verifyPassword(password, store.admin.password)
+          verifyPassword(rawPassword, store.admin.password)
         ) {
-          matchedAdmin = {
+          return {
             id: store.admin.id,
             username: store.admin.username,
             displayName: store.admin.displayName,
@@ -415,7 +409,18 @@ async function startServer(): Promise<void> {
           };
         }
       }
+      return null;
+    };
 
+    const usernameLower = username.toLowerCase();
+
+    if (scope === 'admin') {
+      if (!isAdminConfigured()) {
+        res.status(400).json({ error: 'Admin account has not been configured yet.' });
+        return;
+      }
+
+      const matchedAdmin = matchAdminAccount(usernameLower, password);
       if (!matchedAdmin) {
         res.status(401).json({ error: 'Invalid credentials.' });
         return;
@@ -433,27 +438,35 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const usernameLower = username.toLowerCase();
     const account = store.pharmacists.find(
       (p) => p.pharmacyId === pharmacyIdRaw && p.usernameLower === usernameLower
     );
 
-    if (!account || !account.active || !verifyPassword(password, account.password)) {
-      res.status(401).json({ error: 'Invalid username or password for the selected pharmacy.' });
+    if (account && account.active && verifyPassword(password, account.password)) {
+      clearRateLimit(bucketKey);
+      const authUser: AuthUser = {
+        id: account.id,
+        username: account.username,
+        displayName: account.displayName,
+        role: 'pharmacist' as AuthRole,
+        pharmacyId: account.pharmacyId,
+        pharmacyName: PHARMACY_MAP[account.pharmacyId].name,
+      };
+      const token = issueSession(authUser);
+      res.json({ token, user: authUser });
       return;
     }
 
-    clearRateLimit(bucketKey);
-    const authUser: AuthUser = {
-      id: account.id,
-      username: account.username,
-      displayName: account.displayName,
-      role: 'pharmacist' as AuthRole,
-      pharmacyId: account.pharmacyId,
-      pharmacyName: PHARMACY_MAP[account.pharmacyId].name,
-    };
-    const token = issueSession(authUser);
-    res.json({ token, user: authUser });
+    // Allow the single configured Admin to sign in cleanly from the main Login Please form too
+    const matchedAdmin = matchAdminAccount(usernameLower, password);
+    if (matchedAdmin) {
+      clearRateLimit(bucketKey);
+      const token = issueSession(matchedAdmin);
+      res.json({ token, user: matchedAdmin });
+      return;
+    }
+
+    res.status(401).json({ error: 'Invalid username or password for the selected pharmacy.' });
   });
 
   app.post('/api/auth/logout', (req: AuthedRequest, res) => {
