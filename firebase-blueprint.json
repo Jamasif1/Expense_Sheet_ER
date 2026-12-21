@@ -1,0 +1,306 @@
+{
+  "entities": {
+    "WorkspaceProfile": {
+      "title": "WorkspaceProfile",
+      "description": "Facility settings and alert preferences for an inventory owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "facilityName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "departmentName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "preparedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "checkedBy": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "defaultLowStockThreshold": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "facilityName",
+        "departmentName",
+        "preparedBy",
+        "checkedBy",
+        "defaultLowStockThreshold",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CatalogDoc": {
+      "title": "CatalogDoc",
+      "description": "Master medicine and surgical disposable catalog stored as a compact map keyed by item ID.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "version": {
+          "type": "number"
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "items": {
+          "type": "object",
+          "description": "Map of itemId to catalog item definition (srNo, name, category, filterTag, unit, minThreshold, active)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "itemCount",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DateIndexDoc": {
+      "title": "DateIndexDoc",
+      "description": "Compact year-by-year index of saved dates and daily KPI totals for fast browsing.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "dates": {
+          "type": "object",
+          "description": "Map of YYYY-MM-DD to compact daily summary stats."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dates",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailySheet": {
+      "title": "DailySheet",
+      "description": "Daily emergency expense sheet snapshot storing opening, indent, countnote, present stock, and derived totals.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "year": {
+          "type": "number"
+        },
+        "openingSource": {
+          "type": "string",
+          "enum": ["previous_day", "manual", "carry_forward"]
+        },
+        "previousDateKey": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "totalItems": {
+          "type": "number"
+        },
+        "totalOpening": {
+          "type": "number"
+        },
+        "totalIndent": {
+          "type": "number"
+        },
+        "totalCountNote": {
+          "type": "number"
+        },
+        "totalStockIn": {
+          "type": "number"
+        },
+        "totalPresent": {
+          "type": "number"
+        },
+        "totalStockOut": {
+          "type": "number"
+        },
+        "zeroStockCount": {
+          "type": "number"
+        },
+        "lowStockCount": {
+          "type": "number"
+        },
+        "varianceCount": {
+          "type": "number"
+        },
+        "entries": {
+          "type": "object",
+          "description": "Map of itemId to { o: opening, i: indentQty, c: countNoteQty, p: present }."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "year",
+        "openingSource",
+        "previousDateKey",
+        "notes",
+        "totalItems",
+        "totalOpening",
+        "totalIndent",
+        "totalCountNote",
+        "totalStockIn",
+        "totalPresent",
+        "totalStockOut",
+        "zeroStockCount",
+        "lowStockCount",
+        "varianceCount",
+        "entries",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReceiptRecord": {
+      "title": "ReceiptRecord",
+      "description": "Immutable/append-oriented import or receipt sheet record for Stock Listings, IPD Indents, and Summary Stock CountNotes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "dateKey": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "year": {
+          "type": "number"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["stock_listing", "ipd_indent", "count_note", "manual_adjustment"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "referenceNo": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "sourceFileName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "totalQty": {
+          "type": "number"
+        },
+        "items": {
+          "type": "object",
+          "description": "Map of itemId to quantity imported or recorded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dateKey",
+        "year",
+        "type",
+        "title",
+        "referenceNo",
+        "sourceFileName",
+        "notes",
+        "itemCount",
+        "totalQty",
+        "items",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/meta/{metaDocId}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceProfile"
+      },
+      "description": "Stores owner workspace metadata: profile, catalog, and dateIndex documents."
+    },
+    "/users/{userId}/dailySheets/{dateKey}": {
+      "schema": {
+        "$ref": "#/entities/DailySheet"
+      },
+      "description": "Stores one compact daily sheet snapshot per YYYY-MM-DD date."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": {
+        "$ref": "#/entities/ReceiptRecord"
+      },
+      "description": "Stores imported Stock Listing, IPD Indent, and Summary Stock CountNote receipt logs."
+    }
+  }
+}

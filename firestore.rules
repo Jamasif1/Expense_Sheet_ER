@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny everything.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------
+    // Hardened Global Helpers
+    // -------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isNumber(val) {
+      return val is int || val is float;
+    }
+
+    // -------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------
+    function isValidWorkspaceProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'facilityName', 'departmentName', 'preparedBy',
+          'checkedBy', 'defaultLowStockThreshold', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'facilityName', 'departmentName', 'preparedBy',
+          'checkedBy', 'defaultLowStockThreshold', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.facilityName is string && data.facilityName.size() >= 1 && data.facilityName.size() <= 160
+        && data.departmentName is string && data.departmentName.size() <= 160
+        && data.preparedBy is string && data.preparedBy.size() <= 120
+        && data.checkedBy is string && data.checkedBy.size() <= 120
+        && isNumber(data.defaultLowStockThreshold) && data.defaultLowStockThreshold >= 0 && data.defaultLowStockThreshold <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCatalogDoc(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'version', 'itemCount', 'items', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'version', 'itemCount', 'items', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && isNumber(data.version) && data.version >= 1 && data.version <= 1000000
+        && isNumber(data.itemCount) && data.itemCount >= 0 && data.itemCount <= 1500
+        && data.items is map && data.items.size() <= 1500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDateIndexDoc(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'dates', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'dates', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.dates is map && data.dates.size() <= 4000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailySheet(data, userId, dateKey) {
+      return data.keys().hasAll([
+          'ownerId', 'dateKey', 'year', 'openingSource', 'previousDateKey',
+          'notes', 'totalItems', 'totalOpening', 'totalIndent', 'totalCountNote',
+          'totalStockIn', 'totalPresent', 'totalStockOut', 'zeroStockCount',
+          'lowStockCount', 'varianceCount', 'entries', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'dateKey', 'year', 'openingSource', 'previousDateKey',
+          'notes', 'totalItems', 'totalOpening', 'totalIndent', 'totalCountNote',
+          'totalStockIn', 'totalPresent', 'totalStockOut', 'zeroStockCount',
+          'lowStockCount', 'varianceCount', 'entries', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && isValidDateKey(data.dateKey) && data.dateKey == dateKey
+        && isNumber(data.year) && data.year >= 2000 && data.year <= 2100
+        && data.openingSource is string && data.openingSource in ['previous_day', 'manual', 'carry_forward']
+        && data.previousDateKey is string && (data.previousDateKey.size() == 0 || isValidDateKey(data.previousDateKey))
+        && data.notes is string && data.notes.size() <= 1000
+        && isNumber(data.totalItems) && data.totalItems >= 0 && data.totalItems <= 1500
+        && isNumber(data.totalOpening) && data.totalOpening >= 0
+        && isNumber(data.totalIndent) && data.totalIndent >= 0
+        && isNumber(data.totalCountNote) && data.totalCountNote >= 0
+        && isNumber(data.totalStockIn) && data.totalStockIn >= 0
+        && isNumber(data.totalPresent) && data.totalPresent >= 0
+        && isNumber(data.totalStockOut)
+        && isNumber(data.zeroStockCount) && data.zeroStockCount >= 0
+        && isNumber(data.lowStockCount) && data.lowStockCount >= 0
+        && isNumber(data.varianceCount) && data.varianceCount >= 0
+        && data.entries is map && data.entries.size() <= 1500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceiptRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'dateKey', 'year', 'type', 'title', 'referenceNo',
+          'sourceFileName', 'notes', 'itemCount', 'totalQty', 'items', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'dateKey', 'year', 'type', 'title', 'referenceNo',
+          'sourceFileName', 'notes', 'itemCount', 'totalQty', 'items', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && isValidDateKey(data.dateKey)
+        && isNumber(data.year) && data.year >= 2000 && data.year <= 2100
+        && data.type is string && data.type in ['stock_listing', 'ipd_indent', 'count_note', 'manual_adjustment']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.referenceNo is string && data.referenceNo.size() <= 64
+        && data.sourceFileName is string && data.sourceFileName.size() <= 160
+        && data.notes is string && data.notes.size() <= 500
+        && isNumber(data.itemCount) && data.itemCount >= 0 && data.itemCount <= 1500
+        && isNumber(data.totalQty) && data.totalQty >= 0
+        && data.items is map && data.items.size() <= 1500
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------
+    // User-Scoped Inventory Collections
+    // -------------------------------------------------------------------
+    match /users/{userId}/meta/{metaDocId} {
+      allow get: if isOwner(userId)
+        && isValidId(metaDocId)
+        && metaDocId in ['profile', 'catalog', 'dateIndex'];
+
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(metaDocId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (metaDocId == 'profile' && isValidWorkspaceProfile(incoming(), userId)) ||
+          (metaDocId == 'catalog' && isValidCatalogDoc(incoming(), userId)) ||
+          (metaDocId == 'dateIndex' && isValidDateIndexDoc(incoming(), userId))
+        );
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(metaDocId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            metaDocId == 'profile'
+            && isValidWorkspaceProfile(incoming(), userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'facilityName', 'departmentName', 'preparedBy', 'checkedBy',
+              'defaultLowStockThreshold', 'updatedAt'
+            ])
+          ) ||
+          (
+            metaDocId == 'catalog'
+            && isValidCatalogDoc(incoming(), userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'version', 'itemCount', 'items', 'updatedAt'
+            ])
+          ) ||
+          (
+            metaDocId == 'dateIndex'
+            && isValidDateIndexDoc(incoming(), userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'dates', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /users/{userId}/dailySheets/{dateKey} {
+      allow get: if isOwner(userId) && isValidDateKey(dateKey);
+
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidDateKey(dateKey)
+        && isValidDailySheet(incoming(), userId, dateKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidDateKey(dateKey)
+        && isValidDailySheet(incoming(), userId, dateKey)
+        && incoming().ownerId == existing().ownerId
+        && incoming().dateKey == existing().dateKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'year', 'openingSource', 'previousDateKey', 'notes',
+          'totalItems', 'totalOpening', 'totalIndent', 'totalCountNote',
+          'totalStockIn', 'totalPresent', 'totalStockOut', 'zeroStockCount',
+          'lowStockCount', 'varianceCount', 'entries', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedOwner(userId) && isValidDateKey(dateKey) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId}/receipts/{receiptId} {
+      allow get: if isOwner(userId) && isValidId(receiptId);
+
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(receiptId)
+        && isValidReceiptRecord(incoming(), userId)
+        && incoming().createdAt == request.time;
+
+      // Append-only receipt records preserve audit integrity.
+      allow update: if false;
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(receiptId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

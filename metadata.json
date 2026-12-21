@@ -1,0 +1,6 @@
+{
+  "name": "MedStock Ledger",
+  "description": "Daily hospital emergency expense tracker and inventory management system with automated stock movement calculations, Excel/CSV import, receipt sheets, stock alerts, multi-year cloud and local history, and A4 print, Excel, and PDF exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

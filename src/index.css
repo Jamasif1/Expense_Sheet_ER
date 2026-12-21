@@ -1,0 +1,174 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    background-color: #F6F8FA;
+    color: #0F172A;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.col-fit {
+  width: 1%;
+}
+
+/* Remove native spinner arrows so numbers never get clipped in compact ledger cells */
+.sheet-num-input::-webkit-outer-spin-button,
+.sheet-num-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.sheet-num-input[type=number] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Smooth compact scrollbars for high-density spreadsheet views */
+.sheet-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.sheet-scroll::-webkit-scrollbar-track {
+  background: #F1F5F9;
+}
+.sheet-scroll::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 4px;
+}
+.sheet-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* A4 Portrait Print Styling for Daily Emergency Expense Detailed Sheet */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 7mm 6mm 9mm 6mm;
+  }
+
+  html, body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    font-size: 9px !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-reset-shell {
+    display: block !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    background: #FFFFFF !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .sheet-scroll,
+  .print-sheet-wrapper {
+    position: static !important;
+    overflow: visible !important;
+    max-height: none !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+
+  table.print-table {
+    width: 100% !important;
+    table-layout: auto !important;
+    border-collapse: collapse !important;
+    border: 1pt solid #000000 !important;
+    font-size: 6.8pt !important;
+    line-height: 1.2 !important;
+    color: #000000 !important;
+  }
+
+  table.print-table .col-fit {
+    width: 1% !important;
+    white-space: nowrap !important;
+    padding-left: 2.5pt !important;
+    padding-right: 2.5pt !important;
+  }
+
+  table.print-table .col-name {
+    width: auto !important;
+    word-wrap: break-word !important;
+    overflow-wrap: break-word !important;
+  }
+
+  table.print-table thead {
+    display: table-header-group !important;
+  }
+
+  table.print-table tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    background: #FFFFFF !important;
+  }
+
+  table.print-table th,
+  table.print-table td {
+    border: 0.6pt solid #000000 !important;
+    padding: 1.25pt 2.6pt !important;
+    color: #000000 !important;
+  }
+
+  table.print-table th {
+    background-color: #F1F5F9 !important;
+    color: #000000 !important;
+    font-weight: 700 !important;
+  }
+
+  table.print-table thead tr:first-child th {
+    background-color: #FFFFFF !important;
+    font-size: 8.5pt !important;
+    padding: 2.5pt 3pt !important;
+  }
+
+  table.print-table tfoot tr td {
+    background-color: #E2E8F0 !important;
+    font-weight: 700 !important;
+    border: 0.8pt solid #000000 !important;
+  }
+
+  .print-section-row td {
+    background-color: #FEF08A !important;
+    color: #000000 !important;
+    font-weight: 700 !important;
+    padding: 2pt 3pt !important;
+    border: 0.6pt solid #000000 !important;
+  }
+}
+
+.print-only {
+  display: none;
+}
