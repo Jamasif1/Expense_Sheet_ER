@@ -57,7 +57,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const isFirstRunSetup = !adminConfigured;
+  const isFirstRunSetup = mode === 'admin' && !adminConfigured;
 
   const refreshMathCheck = () => {
     setMathCheck(createMathCheck());
@@ -459,23 +459,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   : 'Sign in'}
             </button>
 
-            {!isFirstRunSetup && (
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-slate-400 truncate">Powered by nfe.academy</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode((m) => (m === 'pharmacy' ? 'admin' : 'pharmacy'));
-                    setErrorMsg('');
-                    setPassword('');
-                    refreshMathCheck();
-                  }}
-                  className="font-medium text-[#0B6FA4] hover:text-[#08537C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {mode === 'pharmacy' ? 'Admin Sign In' : 'Pharmacy Sign In'}
-                </button>
-              </div>
-            )}
+            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-400 truncate">Powered by nfe.academy</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode((m) => (m === 'pharmacy' ? 'admin' : 'pharmacy'));
+                  setErrorMsg('');
+                  setPassword('');
+                  refreshMathCheck();
+                }}
+                className="font-medium text-[#0B6FA4] hover:text-[#08537C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {mode === 'pharmacy' ? 'Admin Sign In' : 'Pharmacy Sign In'}
+              </button>
+            </div>
           </form>
         </div>
       </main>
