@@ -12,6 +12,7 @@ import {
   ReceiptText,
   Settings,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { CatalogSettingsView } from './components/CatalogSettingsView';
@@ -20,6 +21,7 @@ import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportMode, ImportView } from './components/ImportView';
 import { LoginView } from './components/LoginView';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReceiptsView } from './components/ReceiptsView';
 import {
   CATALOG_BASELINE_VERSION,
@@ -99,14 +101,14 @@ function AuthGate() {
       const contentType = resp.headers.get('content-type') || '';
       if (!resp.ok || !contentType.includes('application/json')) {
         setServerError(
-          `Authentication server unavailable (HTTP ${resp.status}). Make sure the app is running with its server (npm run dev / npm start).`
+          `Service temporarily unavailable (HTTP ${resp.status}). Please check your internet connection and retry.`
         );
         setAdminConfigured(true);
         return;
       }
       const data = await resp.json().catch(() => null);
       if (!data || typeof data.adminConfigured !== 'boolean') {
-        setServerError('Authentication server returned an unexpected response.');
+        setServerError('Service returned an unexpected response. Please retry.');
         setAdminConfigured(true);
         return;
       }
@@ -114,7 +116,7 @@ function AuthGate() {
       setAdminConfigured(data.adminConfigured);
     } catch {
       setServerError(
-        'Cannot reach the authentication server. Start the local server with npm run dev or check your connection.'
+        'No internet connection. Please connect once to sign in — once signed in, work saves temporarily offline and syncs automatically.'
       );
       setAdminConfigured(true);
     } finally {
@@ -1164,6 +1166,7 @@ function InventoryWorkspace({
               Cloud: {user.email}
             </div>
           ) : null}
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onLogoutApp}
@@ -1231,6 +1234,7 @@ function InventoryWorkspace({
             </nav>
             <div className="p-4 border-t border-slate-200 space-y-2">
               <p className="text-xs font-medium text-slate-900 truncate">{authUser.displayName}</p>
+              <PWAInstallButton />
               <button
                 type="button"
                 onClick={() => {
@@ -1463,6 +1467,17 @@ function InventoryWorkspace({
           )}
         </main>
       </div>
+
+      {/* Quiet Offline Banner (only appears when internet disconnects) */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="no-print fixed bottom-5 left-5 z-50 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium bg-amber-700 text-white shadow-lg border border-amber-800 max-w-[90vw]"
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0" />
+          <span>Offline — changes saved temporarily in browser; will auto-sync when online.</span>
+        </div>
+      )}
 
       {/* Transient Toast Notice */}
       {toast && (
