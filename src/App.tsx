@@ -37,7 +37,6 @@ import {
   exportPresentStockToPdf,
 } from './lib/exports';
 import { auth, googleProvider, testConnection } from './lib/firebase';
-import { isBrowserAdminConfigured } from './lib/localAuth';
 import {
   buildCarryForwardEntries,
   buildDailySheetSnapshot,
@@ -88,7 +87,6 @@ export default function App() {
 
 function AuthGate() {
   const [statusLoading, setStatusLoading] = useState(true);
-  const [authMode, setAuthMode] = useState<'server' | 'browser'>('server');
   const [adminConfigured, setAdminConfigured] = useState(true);
   const [serverError, setServerError] = useState<string | null>(null);
   // Session token & user kept strictly in JS memory (never localStorage/sessionStorage)
@@ -101,19 +99,16 @@ function AuthGate() {
     try {
       const resp = await fetch('/api/auth/status', { cache: 'no-store' });
       const contentType = resp.headers.get('content-type') || '';
-      const isStaticHostFallback =
-        resp.status === 404 ||
-        resp.status === 405 ||
-        (resp.ok && contentType.includes('text/html'));
-      if (isStaticHostFallback) {
-        setAuthMode('browser');
-        setServerError(null);
-        setAdminConfigured(isBrowserAdminConfigured());
-        return;
-      }
+      // Accounts live only in the shared server database. There is deliberately no
+      // per-browser fallback: it let any new browser create its own admin account.
       if (!resp.ok || !contentType.includes('application/json')) {
+        const payload = contentType.includes('application/json')
+          ? await resp.json().catch(() => null)
+          : null;
         setServerError(
-          `Service temporarily unavailable (HTTP ${resp.status}). Please check your internet connection and retry.`
+          typeof payload?.error === 'string'
+            ? payload.error
+            : `Service temporarily unavailable (HTTP ${resp.status}). Please check your internet connection and retry.`
         );
         setAdminConfigured(true);
         return;
@@ -124,7 +119,6 @@ function AuthGate() {
         setAdminConfigured(true);
         return;
       }
-      setAuthMode('server');
       setServerError(null);
       setAdminConfigured(data.adminConfigured);
     } catch {
@@ -152,17 +146,16 @@ function AuthGate() {
 
   const handleAppLogout = useCallback(async () => {
     const token = sessionToken;
-    const mode = authMode;
     setSessionToken(null);
     setAuthUser(null);
-    if (token && mode === 'server') {
+    if (token) {
       fetch('/api/auth/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
     }
     await fetchAuthStatus();
-  }, [sessionToken, authMode, fetchAuthStatus]);
+  }, [sessionToken, fetchAuthStatus]);
 
   if (statusLoading) {
     return (
@@ -175,7 +168,6 @@ function AuthGate() {
   if (!sessionToken || !authUser) {
     return (
       <LoginView
-        authMode={authMode}
         adminConfigured={adminConfigured}
         serverError={serverError}
         onRetryServer={fetchAuthStatus}
@@ -192,7 +184,6 @@ function AuthGate() {
   return (
     <InventoryWorkspace
       key={`${authUser.id}:${activePharmacyId}`}
-      authMode={authMode}
       pharmacyId={activePharmacyId}
       authUser={authUser}
       sessionToken={sessionToken}
@@ -205,7 +196,6 @@ function AuthGate() {
 }
 
 interface InventoryWorkspaceProps {
-  authMode: 'server' | 'browser';
   pharmacyId: PharmacyId;
   authUser: AuthUser;
   sessionToken: string;
@@ -214,7 +204,6 @@ interface InventoryWorkspaceProps {
 }
 
 function InventoryWorkspace({
-  authMode,
   pharmacyId,
   authUser,
   sessionToken,
@@ -334,12 +323,8 @@ function InventoryWorkspace({
     return unsubscribe;
   }, []);
 
-  // Hydrate isolated pharmacy data from server when workspace mounts (skip on static hosts)
+  // Hydrate isolated pharmacy data from the server database when the workspace mounts
   useEffect(() => {
-    if (authMode === 'browser') {
-      setServerHydrated(true);
-      return;
-    }
     let cancelled = false;
     (async () => {
       try {
@@ -387,14 +372,11 @@ function InventoryWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [authMode, pharmacyId, sessionToken, onLogoutApp, initialDb.profile.defaultLowStockThreshold]);
+  }, [pharmacyId, sessionToken, onLogoutApp, initialDb.profile.defaultLowStockThreshold]);
 
   // Persist local database (strictly namespaced by pharmacyId) and sync back to local server
   const persistSnapshotToServer = useCallback(
     async (snapshot: LocalDatabaseSnapshot): Promise<boolean> => {
-      if (authMode === 'browser') {
-        return true;
-      }
       try {
         const resp = await fetch(`/api/pharmacies/${encodeURIComponent(pharmacyId)}/data`, {
           method: 'PUT',
@@ -414,7 +396,7 @@ function InventoryWorkspace({
         return false;
       }
     },
-    [authMode, pharmacyId, sessionToken, onLogoutApp]
+    [pharmacyId, sessionToken, onLogoutApp]
   );
 
   // Automatically flush any unsynced local changes to cloud when internet is connected
@@ -1486,7 +1468,6 @@ function InventoryWorkspace({
               onImportBackup={handleImportBackup}
               onLoadManualBaseline={handleLoadManualBaseline}
               authRole={authUser.role}
-              authMode={authMode}
               sessionToken={sessionToken}
               onNotify={showToast}
             />
