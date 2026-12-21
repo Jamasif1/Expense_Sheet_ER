@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   Eye,
@@ -17,16 +17,9 @@ interface LoginViewProps {
   onAuthenticated: (token: string, user: AuthUser) => void;
 }
 
-interface MathChallenge {
-  a: number;
-  b: number;
-}
-
-function createMathChallenge(): MathChallenge {
-  return {
-    a: Math.floor(Math.random() * 8) + 2,
-    b: Math.floor(Math.random() * 7) + 1,
-  };
+interface ServerChallenge {
+  challengeId: string;
+  question: string;
 }
 
 const MARQUEE_SEGMENT =
@@ -43,17 +36,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [challenge, setChallenge] = useState<MathChallenge>(() => createMathChallenge());
+  const [challenge, setChallenge] = useState<ServerChallenge | null>(null);
   const [challengeAnswer, setChallengeAnswer] = useState('');
+  const [challengeLoading, setChallengeLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const isFirstRunSetup = !adminConfigured;
 
-  const refreshChallenge = () => {
-    setChallenge(createMathChallenge());
-    setChallengeAnswer('');
-  };
+  const loadChallenge = useCallback(async () => {
+    try {
+      setChallengeLoading(true);
+      setChallengeAnswer('');
+      const resp = await fetch('/api/auth/challenge', { cache: 'no-store' });
+      if (!resp.ok) return;
+      const data = (await resp.json().catch(() => null)) as ServerChallenge | null;
+      if (data?.challengeId && data?.question) {
+        setChallenge(data);
+      }
+    } catch {
+      // Transient offline error: leave empty so user can tap refresh
+    } finally {
+      setChallengeLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isFirstRunSetup) {
+      loadChallenge();
+    }
+  }, [isFirstRunSetup, loadChallenge]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,13 +90,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setErrorMsg('Passwords do not match.');
         return;
       }
-    } else {
-      const parsedAnswer = Number(challengeAnswer.trim());
-      if (challengeAnswer.trim() === '' || parsedAnswer !== challenge.a + challenge.b) {
-        setErrorMsg(`Please answer the security check correctly (${challenge.a} + ${challenge.b}).`);
-        refreshChallenge();
-        return;
-      }
+    } else if (!challenge?.challengeId || challengeAnswer.trim() === '') {
+      setErrorMsg('Please solve the security check.');
+      return;
     }
 
     try {
@@ -93,8 +101,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const body = isFirstRunSetup
         ? { username: cleanUser, displayName: displayName.trim(), password }
         : mode === 'admin'
-          ? { scope: 'admin', username: cleanUser, password }
-          : { scope: 'pharmacy', pharmacyId: selectedPharmacyId, username: cleanUser, password };
+          ? {
+              scope: 'admin',
+              username: cleanUser,
+              password,
+              challengeId: challenge?.challengeId,
+              challengeAnswer: challengeAnswer.trim(),
+            }
+          : {
+              scope: 'pharmacy',
+              pharmacyId: selectedPharmacyId,
+              username: cleanUser,
+              password,
+              challengeId: challenge?.challengeId,
+              challengeAnswer: challengeAnswer.trim(),
+            };
 
       const resp = await fetch(endpoint, {
         method: 'POST',
@@ -105,7 +126,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         setErrorMsg(payload.error || 'Sign-in failed. Please verify your details.');
-        if (!isFirstRunSetup) refreshChallenge();
+        if (!isFirstRunSetup) {
+          if (payload.challenge?.challengeId && payload.challenge?.question) {
+            setChallenge(payload.challenge as ServerChallenge);
+            setChallengeAnswer('');
+          } else {
+            loadChallenge();
+          }
+        }
         return;
       }
 
@@ -126,18 +154,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
   return (
     <div className="h-dvh max-h-dvh w-full relative flex flex-col justify-between bg-[#EDF7F5] overflow-hidden">
-      {/* Right-aligned full-bleed clinical backdrop with seamless left fade */}
+      {/* Right-aligned full-bleed clinical backdrop with extra-smooth seamless fade */}
       <div className="absolute inset-0 pointer-events-none select-none overflow-hidden" aria-hidden="true">
         <img
           src={loginBgImage}
           alt=""
-          className="w-full h-full object-cover object-right opacity-30 lg:opacity-100"
+          className="w-full h-full object-cover object-right opacity-25 lg:opacity-100"
         />
         <div
           className="hidden lg:block absolute inset-0"
           style={{
             background:
-              'linear-gradient(90deg, #EDF7F5 0%, #EFF8F6 38%, rgba(239, 248, 246, 0.96) 45%, rgba(239, 248, 246, 0.45) 55%, rgba(239, 248, 246, 0) 68%)',
+              'linear-gradient(90deg, #EDF7F5 0%, #EFF8F6 44%, rgba(239, 248, 246, 0.96) 50%, rgba(239, 248, 246, 0.55) 57%, rgba(239, 248, 246, 0.1) 66%, rgba(239, 248, 246, 0) 74%)',
           }}
         />
         <div
@@ -149,18 +177,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
         />
       </div>
 
-      {/* Main Split Content — strictly centered within remaining viewport height */}
-      <main className="relative z-10 flex-1 min-h-0 w-full max-w-[1400px] mx-auto px-4 sm:px-8 lg:px-14 xl:px-20 py-3 sm:py-4 flex items-center overflow-hidden">
-        <div className="w-full max-w-[410px] xl:max-w-[430px] mx-auto lg:mx-0">
-          {/* Original Pharmacy Brand Header */}
-          <div className="flex items-center gap-3 mb-3 sm:mb-4">
-            <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-[#0D8A65] text-white flex items-center justify-center shadow-sm shrink-0">
+      {/* Balanced 80%-zoom visual density at normal 100% browser zoom */}
+      <main className="relative z-10 flex-1 min-h-0 w-full max-w-[1280px] mx-auto px-5 sm:px-8 lg:px-14 xl:px-20 py-3 flex items-center overflow-hidden">
+        <div className="w-full max-w-[348px] mx-auto lg:mx-0">
+          {/* Brand Header */}
+          <div className="flex items-center gap-2.5 mb-3">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#0D8A65] text-white flex items-center justify-center shadow-sm shrink-0">
               {isFirstRunSetup ? (
-                <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6" />
+                <ShieldCheck className="w-5 h-5" />
               ) : (
                 <svg
                   viewBox="0 0 28 28"
-                  className="w-6 h-6 sm:w-7 sm:h-7"
+                  className="w-5 h-5 sm:w-6 sm:h-6"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="2.2"
@@ -174,11 +202,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               )}
             </div>
             <div className="min-w-0">
-              <h1 className="font-display text-base sm:text-xl font-bold tracking-tight leading-tight text-[#0B6FA4]">
+              <h1 className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight leading-tight text-[#0B6FA4]">
                 Daily Expense Sheet
                 <span className="block text-[#0F766E]">Module</span>
               </h1>
-              <p className="text-[11px] font-medium text-slate-600 mt-0.5 truncate">
+              <p className="text-[10.5px] font-medium text-slate-600 leading-tight mt-0.5 truncate">
                 A project of Nfe Digital Services
               </p>
             </div>
@@ -187,17 +215,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
           {/* Login Card */}
           <form
             onSubmit={handleSubmit}
-            className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_14px_40px_rgba(11,79,74,0.08)] p-4 sm:p-6 space-y-2.5 sm:space-y-3.5"
+            className="bg-white rounded-xl border border-slate-200/80 shadow-[0_12px_32px_rgba(11,79,74,0.08)] p-5 space-y-2.5"
           >
-            <div>
-              <h2 className="font-display text-lg sm:text-[22px] font-bold text-slate-900 leading-tight">
+            <div className="mb-1">
+              <h2 className="font-display text-[18px] font-bold text-slate-900 leading-tight">
                 {isFirstRunSetup
                   ? 'Initial Admin Setup'
                   : mode === 'admin'
                     ? 'Administrator Login'
                     : 'Login Please'}
               </h2>
-              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">
+              <p className="text-[11px] text-slate-500 mt-0.5">
                 {isFirstRunSetup
                   ? 'Create your single administrator account to get started'
                   : mode === 'admin'
@@ -208,8 +236,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             {!isFirstRunSetup && mode === 'pharmacy' && (
               <div className="flex items-stretch rounded-lg border border-slate-300 bg-white overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-                <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-slate-50/60">
-                  <Building2 className="w-4 h-4" />
+                <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-slate-50/60">
+                  <Building2 className="w-3.5 h-3.5" />
                 </span>
                 <select
                   id="pharmacy-select"
@@ -219,7 +247,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setErrorMsg('');
                   }}
                   aria-label="Pharmacy Department"
-                  className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm font-medium text-slate-900 bg-white focus:outline-none cursor-pointer"
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] font-medium text-slate-900 bg-white focus:outline-none cursor-pointer"
                 >
                   {PHARMACIES.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -232,8 +260,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             {isFirstRunSetup && (
               <div className="flex items-stretch rounded-lg border border-slate-300 bg-[#F3F7FD] overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-                <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
-                  <ShieldCheck className="w-4 h-4" />
+                <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
+                  <ShieldCheck className="w-3.5 h-3.5" />
                 </span>
                 <input
                   id="admin-display-name"
@@ -242,14 +270,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Full name"
-                  className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
                 />
               </div>
             )}
 
             <div className="flex items-stretch rounded-lg border border-slate-300 bg-[#F3F7FD] overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-              <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
-                <User className="w-4 h-4" />
+              <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
+                <User className="w-3.5 h-3.5" />
               </span>
               <input
                 id="login-username"
@@ -266,13 +294,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 }}
                 placeholder="Username"
                 aria-label="Username"
-                className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
+                className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
               />
             </div>
 
             <div className="flex items-stretch rounded-lg border border-slate-300 bg-[#F3F7FD] overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-              <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
-                <Lock className="w-4 h-4" />
+              <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
+                <Lock className="w-3.5 h-3.5" />
               </span>
               <input
                 id="login-password"
@@ -286,22 +314,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 }}
                 placeholder="Password"
                 aria-label="Password"
-                className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
+                className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((s) => !s)}
-                className="px-2.5 sm:px-3 text-slate-400 hover:text-slate-600 focus:outline-none"
+                className="px-2.5 text-slate-400 hover:text-slate-600 focus:outline-none"
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
 
             {isFirstRunSetup ? (
               <div className="flex items-stretch rounded-lg border border-slate-300 bg-[#F3F7FD] overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-                <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
-                  <Lock className="w-4 h-4" />
+                <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-white/80">
+                  <Lock className="w-3.5 h-3.5" />
                 </span>
                 <input
                   id="login-confirm-password"
@@ -312,13 +340,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Confirm password"
                   aria-label="Confirm password"
-                  className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
                 />
               </div>
             ) : (
               <div className="flex items-stretch rounded-lg border border-slate-300 bg-white overflow-hidden focus-within:border-[#0B6FA4] focus-within:ring-2 focus-within:ring-[#0B6FA4]/15 transition-all">
-                <span className="w-10 sm:w-11 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-slate-50/60">
-                  <Keyboard className="w-4 h-4" />
+                <span className="w-9 shrink-0 flex items-center justify-center border-r border-slate-200 text-slate-400 bg-slate-50/60">
+                  <Keyboard className="w-3.5 h-3.5" />
                 </span>
                 <input
                   id="login-captcha"
@@ -331,18 +359,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setChallengeAnswer(e.target.value.replace(/[^0-9]/g, ''));
                     setErrorMsg('');
                   }}
-                  placeholder={`What is ${challenge.a} + ${challenge.b} = ?`}
-                  aria-label={`Security check: what is ${challenge.a} plus ${challenge.b}`}
-                  className="flex-1 min-w-0 px-3 py-2 sm:py-2.5 text-xs sm:text-sm text-slate-900 bg-white focus:outline-none placeholder:text-slate-500 font-mono tabular-nums"
+                  placeholder={challenge?.question ?? 'Loading security check...'}
+                  aria-label={challenge?.question ?? 'Security check'}
+                  className="flex-1 min-w-0 px-2.5 py-2 text-[12.5px] text-slate-900 bg-white focus:outline-none placeholder:text-slate-500 font-mono tabular-nums"
                 />
                 <button
                   type="button"
-                  onClick={refreshChallenge}
-                  className="px-2.5 sm:px-3 text-slate-400 hover:text-teal-700 focus:outline-none"
+                  onClick={loadChallenge}
+                  disabled={challengeLoading}
+                  className="px-2.5 text-slate-400 hover:text-teal-700 focus:outline-none disabled:opacity-50"
                   title="New question"
                   aria-label="Refresh security question"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className={`w-3.5 h-3.5 ${challengeLoading ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             )}
@@ -350,7 +379,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             {errorMsg && (
               <div
                 role="alert"
-                className="text-[11px] sm:text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5"
+                className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5"
               >
                 {errorMsg}
               </div>
@@ -358,8 +387,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-2 sm:py-2.5 px-4 text-xs sm:text-sm font-semibold text-white bg-[#0D8A65] hover:bg-[#0A7253] disabled:opacity-60 rounded-lg shadow-sm transition-colors cursor-pointer"
+              disabled={submitting || (!isFirstRunSetup && !challenge)}
+              className="w-full py-2 px-4 text-[13px] font-semibold text-white bg-[#0D8A65] hover:bg-[#0A7253] disabled:opacity-60 rounded-lg shadow-sm transition-colors cursor-pointer"
             >
               {submitting
                 ? 'Please wait...'
@@ -369,7 +398,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </button>
 
             {!isFirstRunSetup && (
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] sm:text-xs">
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-slate-400 truncate">Powered by nfe.academy</span>
                 <button
                   type="button"
@@ -377,7 +406,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setMode((m) => (m === 'pharmacy' ? 'admin' : 'pharmacy'));
                     setErrorMsg('');
                     setPassword('');
-                    refreshChallenge();
+                    loadChallenge();
                   }}
                   className="font-medium text-[#0B6FA4] hover:text-[#08537C] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
@@ -390,8 +419,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </main>
 
       {/* Running Right-to-Left Single-Line Footer Marquee */}
-      <footer className="relative z-10 shrink-0 w-full bg-[#0B4F4A] text-white border-t border-[#093E3A] py-2 overflow-hidden whitespace-nowrap nfe-marquee-wrap">
-        <div className="nfe-marquee-track text-xs sm:text-[13px] font-medium tracking-wide whitespace-nowrap">
+      <footer className="relative z-10 shrink-0 w-full bg-[#0B4F4A] text-white border-t border-[#093E3A] py-1.5 overflow-hidden whitespace-nowrap nfe-marquee-wrap">
+        <div className="nfe-marquee-track text-[11.5px] font-medium tracking-wide whitespace-nowrap">
           <span className="px-8 shrink-0">{MARQUEE_SEGMENT}</span>
           <span className="px-8 shrink-0" aria-hidden="true">
             {MARQUEE_SEGMENT}
