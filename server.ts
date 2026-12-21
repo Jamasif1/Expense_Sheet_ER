@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import { createApiApp } from './server/app.js';
-import { FileStore, RedisStore, redisEnv } from './server/store.js';
+import { FileStore, sharedStoreFromEnv } from './server/store.js';
 
 dotenv.config();
 
@@ -15,11 +15,8 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 async function startServer(): Promise<void> {
   // Use the shared online database when it is configured; otherwise a local JSON file.
-  const redis = redisEnv();
-  const store = redis
-    ? new RedisStore(redis.url, redis.token)
-    : new FileStore(path.resolve(__dirname, '.data'));
-  console.log(`Storage: ${store.kind === 'redis' ? 'Upstash Redis (shared database)' : 'local file (.data/)'}`);
+  const store = sharedStoreFromEnv() ?? new FileStore(path.resolve(__dirname, '.data'));
+  console.log(`Storage: ${store.kind === 'file' ? 'local file (.data/)' : `shared ${store.kind} database`}`);
 
   const app = createApiApp(store);
 

@@ -137,7 +137,7 @@ function asyncRoute(
 }
 
 export const DATABASE_MISSING_MESSAGE =
-  'The online database is not connected yet. In Vercel, open this project → Storage → connect an Upstash Redis database, then redeploy.';
+  'The online database is not connected yet. In Vercel, connect a Supabase (Postgres) or Upstash Redis database to this project under Storage, then redeploy.';
 
 /**
  * Builds the API. `store` is null when no database is configured on a host without a
