@@ -231,6 +231,20 @@ export function toDateIndexSummary(sheet: DailySheet): DateIndexSummary {
   };
 }
 
+export function hasClosingStock(sheet: DailySheet | null | undefined): boolean {
+  if (!sheet) return false;
+  if (sheet.totalPresent > 0) return true;
+  for (const entry of Object.values(sheet.entries || {})) {
+    if (sanitizeQty(entry.p) > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds the most recent prior sheet that actually has closing (present) stock recorded.
+ * Skips missing days (like Sunday) AND empty/zero-closing intermediate sheets so the
+ * last working day's closing stock always carries forward to the next active day.
+ */
 export function findMostRecentPreviousSheet(
   targetDateKey: string,
   allSheets: Record<string, DailySheet>
@@ -238,7 +252,14 @@ export function findMostRecentPreviousSheet(
   const prevKeys = Object.keys(allSheets)
     .filter((k) => k < targetDateKey)
     .sort((a, b) => b.localeCompare(a));
-  return prevKeys.length > 0 ? allSheets[prevKeys[0]] : null;
+
+  for (const key of prevKeys) {
+    const candidate = allSheets[key];
+    if (hasClosingStock(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export function buildCarryForwardEntries(previousSheet: DailySheet | null): Record<string, DailyItemEntry> {
@@ -258,6 +279,97 @@ export function buildCarryForwardEntries(previousSheet: DailySheet | null): Reco
   return entries;
 }
 
+function applyOpeningFromSource(
+  target: DailySheet,
+  sourceSheet: DailySheet,
+  catalog: CatalogItem[],
+  defaultThreshold: number
+): { sheet: DailySheet; changed: boolean } {
+  const allIds = new Set([
+    ...Object.keys(target.entries || {}),
+    ...Object.keys(sourceSheet.entries || {}),
+  ]);
+
+  let changed = target.previousDateKey !== sourceSheet.dateKey;
+  const nextEntries: Record<string, DailyItemEntry> = {};
+
+  for (const id of allIds) {
+    const sourceClose = sanitizeQty(sourceSheet.entries[id]?.p ?? 0);
+    const cur = target.entries[id] ?? { o: 0, i: 0, c: 0, p: 0 };
+    if (sanitizeQty(cur.o) !== sourceClose) {
+      changed = true;
+    }
+    if (sourceClose > 0 || cur.i > 0 || cur.c > 0 || cur.p > 0) {
+      nextEntries[id] = {
+        o: sourceClose,
+        i: sanitizeQty(cur.i),
+        c: sanitizeQty(cur.c),
+        p: sanitizeQty(cur.p),
+      };
+    }
+  }
+
+  if (!changed) {
+    return { sheet: target, changed: false };
+  }
+
+  const rebuilt = buildDailySheetSnapshot(
+    target.dateKey,
+    catalog,
+    nextEntries,
+    defaultThreshold,
+    {
+      openingSource: 'previous_day',
+      previousDateKey: sourceSheet.dateKey,
+      notes: target.notes,
+      syncedToCloud: false,
+    }
+  );
+  return { sheet: rebuilt, changed: true };
+}
+
+/**
+ * Reconciles every sheet chronologically so each day's opening stock strictly matches
+ * the most recent prior day that has recorded closing stock (skipping missing or blank days
+ * such as Sunday).
+ */
+export function reconcileOpeningChain(
+  allSheets: Record<string, DailySheet>,
+  catalog: CatalogItem[],
+  defaultThreshold: number
+): { sheets: Record<string, DailySheet>; changedSheets: DailySheet[] } {
+  const nextSheets: Record<string, DailySheet> = { ...allSheets };
+  const changedSheets: DailySheet[] = [];
+  const sortedKeys = Object.keys(nextSheets).sort((a, b) => a.localeCompare(b));
+
+  let lastClosingSheet: DailySheet | null = null;
+
+  for (const dk of sortedKeys) {
+    const existing = nextSheets[dk];
+    if (!existing) continue;
+
+    if (lastClosingSheet) {
+      const { sheet: updated, changed } = applyOpeningFromSource(
+        existing,
+        lastClosingSheet,
+        catalog,
+        defaultThreshold
+      );
+      if (changed) {
+        nextSheets[dk] = updated;
+        changedSheets.push(updated);
+      }
+      if (hasClosingStock(updated)) {
+        lastClosingSheet = updated;
+      }
+    } else if (hasClosingStock(existing)) {
+      lastClosingSheet = existing;
+    }
+  }
+
+  return { sheets: nextSheets, changedSheets };
+}
+
 export function cascadeOpeningForward(
   allSheets: Record<string, DailySheet>,
   changedDateKey: string,
@@ -266,56 +378,42 @@ export function cascadeOpeningForward(
 ): { sheets: Record<string, DailySheet>; changedSheets: DailySheet[] } {
   const nextSheets: Record<string, DailySheet> = { ...allSheets };
   const changedSheets: DailySheet[] = [];
+  const changedSheet = nextSheets[changedDateKey];
+  if (!changedSheet) return { sheets: nextSheets, changedSheets };
+
+  // Seed lastClosingSheet with the changed sheet if it has closing stock,
+  // otherwise keep the most recent prior sheet that actually has closing stock.
+  let lastClosingSheet: DailySheet | null = hasClosingStock(changedSheet)
+    ? changedSheet
+    : findMostRecentPreviousSheet(changedDateKey, nextSheets);
+
+  if (!lastClosingSheet) return { sheets: nextSheets, changedSheets };
+
   const laterKeys = Object.keys(nextSheets)
     .filter((k) => k > changedDateKey)
     .sort((a, b) => a.localeCompare(b));
 
-  let prevSheet: DailySheet | null = nextSheets[changedDateKey] ?? null;
-  if (!prevSheet) return { sheets: nextSheets, changedSheets };
-
   for (const dk of laterKeys) {
     const existing = nextSheets[dk];
-    const allIds = new Set([
-      ...Object.keys(existing.entries),
-      ...Object.keys(prevSheet.entries),
-    ]);
-    let changed = existing.previousDateKey !== prevSheet.dateKey;
-    const nextEntries: Record<string, DailyItemEntry> = {};
+    if (!existing) continue;
 
-    for (const id of allIds) {
-      const prevClose = sanitizeQty(prevSheet.entries[id]?.p ?? 0);
-      const cur = existing.entries[id] ?? { o: 0, i: 0, c: 0, p: 0 };
-      if (sanitizeQty(cur.o) !== prevClose) {
-        changed = true;
-      }
-      if (prevClose > 0 || cur.i > 0 || cur.c > 0 || cur.p > 0) {
-        nextEntries[id] = {
-          o: prevClose,
-          i: sanitizeQty(cur.i),
-          c: sanitizeQty(cur.c),
-          p: sanitizeQty(cur.p),
-        };
-      }
-    }
+    const { sheet: updated, changed } = applyOpeningFromSource(
+      existing,
+      lastClosingSheet,
+      catalog,
+      defaultThreshold
+    );
 
     if (changed) {
-      const rebuilt = buildDailySheetSnapshot(
-        dk,
-        catalog,
-        nextEntries,
-        defaultThreshold,
-        {
-          openingSource: 'previous_day',
-          previousDateKey: prevSheet.dateKey,
-          notes: existing.notes,
-          syncedToCloud: false,
-        }
-      );
-      nextSheets[dk] = rebuilt;
-      changedSheets.push(rebuilt);
-      prevSheet = rebuilt;
-    } else {
-      prevSheet = existing;
+      nextSheets[dk] = updated;
+      changedSheets.push(updated);
+    }
+
+    // Only advance the carry-forward anchor if this day actually has closing stock recorded;
+    // otherwise skip it (e.g., Sunday opened without stock listing) so the previous closing
+    // stock keeps flowing into Monday.
+    if (hasClosingStock(updated)) {
+      lastClosingSheet = updated;
     }
   }
 

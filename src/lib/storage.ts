@@ -28,9 +28,33 @@ import {
   WorkspaceProfile,
 } from '../types/inventory';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { buildDailySheetSnapshot, toDateIndexSummary } from './sheetMath';
+import { buildDailySheetSnapshot, reconcileOpeningChain, toDateIndexSummary } from './sheetMath';
+import { PHARMACY_MAP, PharmacyId } from '../types/pharmacies';
 
-const LOCAL_STORAGE_KEY = 'medstock_ledger_v1';
+const LEGACY_LOCAL_STORAGE_KEY = 'medstock_ledger_v1';
+
+export function getPharmacyStorageKey(pharmacyId: PharmacyId): string {
+  return `medstock_ledger_v2_${pharmacyId}`;
+}
+
+export function createCleanPharmacyDatabase(pharmacyId: PharmacyId): LocalDatabaseSnapshot {
+  const pharmacyName = PHARMACY_MAP[pharmacyId]?.name ?? 'Hospital Pharmacy';
+  return {
+    version: CATALOG_BASELINE_VERSION,
+    profile: {
+      ...DEFAULT_PROFILE,
+      facilityName: pharmacyName,
+      departmentName: pharmacyName,
+      preparedBy: '',
+      checkedBy: '',
+      updatedAtIso: new Date().toISOString(),
+    },
+    catalog: structuredClone(DEFAULT_CATALOG),
+    catalogVersion: CATALOG_BASELINE_VERSION,
+    sheets: {},
+    receipts: [],
+  };
+}
 
 export function createInitialLocalDatabase(): LocalDatabaseSnapshot {
   const sheet17 = buildDailySheetSnapshot(
@@ -248,35 +272,66 @@ function migrateToFullBaseline(snapshot: LocalDatabaseSnapshot): LocalDatabaseSn
   };
 }
 
-export function loadLocalDatabase(): LocalDatabaseSnapshot {
+export function loadLocalDatabase(pharmacyId: PharmacyId = 'er_pharmacy'): LocalDatabaseSnapshot {
+  const storageKey = getPharmacyStorageKey(pharmacyId);
   try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    let raw = localStorage.getItem(storageKey);
+
+    // Migrate legacy single-pharmacy ER data ONLY into ER Pharmacy so other pharmacies stay clean
+    if (!raw && pharmacyId === 'er_pharmacy') {
+      raw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
+    }
+
     if (!raw) {
-      const fresh = createInitialLocalDatabase();
-      saveLocalDatabase(fresh);
+      const fresh =
+        pharmacyId === 'er_pharmacy'
+          ? createInitialLocalDatabase()
+          : createCleanPharmacyDatabase(pharmacyId);
+      saveLocalDatabase(fresh, pharmacyId);
       return fresh;
     }
+
     const parsed = JSON.parse(raw) as LocalDatabaseSnapshot;
     if (!parsed || !Array.isArray(parsed.catalog) || typeof parsed.sheets !== 'object') {
       throw new Error('Invalid local schema');
     }
+
     let current = repairStaleClosingQtyImports(parsed);
     const migrated = migrateToFullBaseline(current);
-    if (migrated !== parsed) {
+    const changedMigration = migrated !== parsed;
+    if (changedMigration) {
       current = migrated;
-      saveLocalDatabase(current);
+    }
+
+    const reconciled = reconcileOpeningChain(
+      current.sheets,
+      current.catalog,
+      current.profile?.defaultLowStockThreshold ?? DEFAULT_PROFILE.defaultLowStockThreshold
+    );
+    if (reconciled.changedSheets.length > 0) {
+      current = { ...current, sheets: reconciled.sheets };
+    }
+
+    if (changedMigration || reconciled.changedSheets.length > 0 || !localStorage.getItem(storageKey)) {
+      saveLocalDatabase(current, pharmacyId);
     }
     return current;
   } catch {
-    const fresh = createInitialLocalDatabase();
-    saveLocalDatabase(fresh);
+    const fresh =
+      pharmacyId === 'er_pharmacy'
+        ? createInitialLocalDatabase()
+        : createCleanPharmacyDatabase(pharmacyId);
+    saveLocalDatabase(fresh, pharmacyId);
     return fresh;
   }
 }
 
-export function saveLocalDatabase(snapshot: LocalDatabaseSnapshot): void {
+export function saveLocalDatabase(
+  snapshot: LocalDatabaseSnapshot,
+  pharmacyId: PharmacyId = 'er_pharmacy'
+): void {
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
+    localStorage.setItem(getPharmacyStorageKey(pharmacyId), JSON.stringify(snapshot));
   } catch (err) {
     console.error('Failed to persist locally:', err);
   }

@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
+  Building2,
   ChevronLeft,
   ChevronRight,
   Cloud,
   FileSpreadsheet,
   LayoutDashboard,
+  LogOut,
   Menu,
   ReceiptText,
-  Save,
   Settings,
   Upload,
   X,
@@ -18,6 +19,7 @@ import { DailySheetView } from './components/DailySheetView';
 import { DashboardView } from './components/DashboardView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ImportMode, ImportView } from './components/ImportView';
+import { LoginView } from './components/LoginView';
 import { ReceiptsView } from './components/ReceiptsView';
 import {
   CATALOG_BASELINE_VERSION,
@@ -40,6 +42,7 @@ import {
   computeSheetRows,
   findMostRecentPreviousSheet,
   getMissingUploads,
+  reconcileOpeningChain,
   sortCatalogAlphabeticallyAndReindex,
   toDateIndexSummary,
 } from './lib/sheetMath';
@@ -68,19 +71,117 @@ import {
   shiftDateKey,
   WorkspaceProfile,
 } from './types/inventory';
+import { AuthUser, PHARMACIES, PHARMACY_MAP, PharmacyId } from './types/pharmacies';
 
 type NavTab = 'dashboard' | 'sheet' | 'import' | 'receipts' | 'settings';
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <InventoryWorkspace />
+      <AuthGate />
     </ErrorBoundary>
   );
 }
 
-function InventoryWorkspace() {
-  const initialDb = useMemo(() => loadLocalDatabase(), []);
+function AuthGate() {
+  const [statusLoading, setStatusLoading] = useState(true);
+  const [adminConfigured, setAdminConfigured] = useState(true);
+  // Session token & user kept strictly in JS memory (never localStorage/sessionStorage)
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [adminSelectedPharmacyId, setAdminSelectedPharmacyId] =
+    useState<PharmacyId>('er_pharmacy');
+
+  const fetchAuthStatus = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/auth/status');
+      const data = await resp.json().catch(() => ({}));
+      setAdminConfigured(Boolean(data.adminConfigured));
+    } catch {
+      setAdminConfigured(true);
+    } finally {
+      setStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAuthStatus();
+  }, [fetchAuthStatus]);
+
+  const handleAuthenticated = useCallback((token: string, user: AuthUser) => {
+    setSessionToken(token);
+    setAuthUser(user);
+    setAdminConfigured(true);
+    if (user.role === 'pharmacist' && user.pharmacyId) {
+      setAdminSelectedPharmacyId(user.pharmacyId);
+    }
+  }, []);
+
+  const handleAppLogout = useCallback(async () => {
+    const token = sessionToken;
+    setSessionToken(null);
+    setAuthUser(null);
+    if (token) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    await fetchAuthStatus();
+  }, [sessionToken, fetchAuthStatus]);
+
+  if (statusLoading) {
+    return (
+      <div className="min-h-screen bg-[#F6F8FA] flex items-center justify-center p-4">
+        <p className="text-sm text-slate-600">Loading MedStock Ledger...</p>
+      </div>
+    );
+  }
+
+  if (!sessionToken || !authUser) {
+    return (
+      <LoginView
+        adminConfigured={adminConfigured}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const activePharmacyId: PharmacyId =
+    authUser.role === 'admin'
+      ? adminSelectedPharmacyId
+      : (authUser.pharmacyId ?? 'er_pharmacy');
+
+  return (
+    <InventoryWorkspace
+      key={`${authUser.id}:${activePharmacyId}`}
+      pharmacyId={activePharmacyId}
+      authUser={authUser}
+      sessionToken={sessionToken}
+      onSwitchPharmacy={
+        authUser.role === 'admin' ? setAdminSelectedPharmacyId : undefined
+      }
+      onLogoutApp={handleAppLogout}
+    />
+  );
+}
+
+interface InventoryWorkspaceProps {
+  pharmacyId: PharmacyId;
+  authUser: AuthUser;
+  sessionToken: string;
+  onSwitchPharmacy?: (next: PharmacyId) => void;
+  onLogoutApp: () => void;
+}
+
+function InventoryWorkspace({
+  pharmacyId,
+  authUser,
+  sessionToken,
+  onSwitchPharmacy,
+  onLogoutApp,
+}: InventoryWorkspaceProps) {
+  const initialDb = useMemo(() => loadLocalDatabase(pharmacyId), [pharmacyId]);
 
   const [profile, setProfile] = useState<WorkspaceProfile>(initialDb.profile);
   const [catalog, setCatalog] = useState<CatalogItem[]>(initialDb.catalog);
@@ -88,6 +189,9 @@ function InventoryWorkspace() {
   const [sheets, setSheets] = useState<Record<string, DailySheet>>(initialDb.sheets);
   const [receipts, setReceipts] = useState<ReceiptRecord[]>(initialDb.receipts);
   const [cloudDateIndex, setCloudDateIndex] = useState<Record<string, DateIndexSummary>>({});
+  const [serverHydrated, setServerHydrated] = useState(false);
+  const serverDirtyRef = useRef(false);
+  const serverSaveTimerRef = useRef<number | null>(null);
 
   // Always start on the device's current local date (previous closing stock carries forward automatically)
   const [todayKey, setTodayKey] = useState<string>(() => getTodayDateKey());
@@ -125,15 +229,49 @@ function InventoryWorkspace() {
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
 
   const pendingCloudSheetRef = useRef<DailySheet | null>(null);
+  const pendingCloudMetaRef = useRef(false);
+  const isFlushingCloudRef = useRef(false);
   const cloudDebounceRef = useRef<number | null>(null);
   const sheetsRef = useRef<Record<string, DailySheet>>(sheets);
   useEffect(() => {
     sheetsRef.current = sheets;
   }, [sheets]);
+
+  const latestSnapshotRef = useRef<LocalDatabaseSnapshot>({
+    version: CATALOG_BASELINE_VERSION,
+    profile,
+    catalog,
+    catalogVersion,
+    sheets,
+    receipts,
+  });
+  useEffect(() => {
+    latestSnapshotRef.current = {
+      version: CATALOG_BASELINE_VERSION,
+      profile,
+      catalog,
+      catalogVersion,
+      sheets,
+      receipts,
+    };
+  }, [profile, catalog, catalogVersion, sheets, receipts]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const showToast = useCallback((text: string, tone: 'ok' | 'err' = 'ok') => {
     setToast({ text, tone });
@@ -156,7 +294,138 @@ function InventoryWorkspace() {
     return unsubscribe;
   }, []);
 
-  // Persist local database whenever core state updates
+  // Hydrate isolated pharmacy data from server when workspace mounts
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(`/api/pharmacies/${encodeURIComponent(pharmacyId)}/data`, {
+          headers: { Authorization: `Bearer ${sessionToken}` },
+        });
+        if (resp.status === 401) {
+          onLogoutApp();
+          return;
+        }
+        if (resp.ok) {
+          const payload = await resp.json().catch(() => ({}));
+          const remote = payload?.data as LocalDatabaseSnapshot | null | undefined;
+          if (!cancelled && remote && Array.isArray(remote.catalog) && remote.sheets) {
+            const threshold =
+              remote.profile?.defaultLowStockThreshold ??
+              initialDb.profile.defaultLowStockThreshold;
+            const reconciled = reconcileOpeningChain(remote.sheets, remote.catalog, threshold);
+            setProfile(remote.profile);
+            setCatalog(remote.catalog);
+            setCatalogVersion(remote.catalogVersion || 1);
+            setSheets(reconciled.sheets);
+            setReceipts(Array.isArray(remote.receipts) ? remote.receipts : []);
+            saveLocalDatabase(
+              {
+                version: remote.version || CATALOG_BASELINE_VERSION,
+                profile: remote.profile,
+                catalog: remote.catalog,
+                catalogVersion: remote.catalogVersion || 1,
+                sheets: reconciled.sheets,
+                receipts: Array.isArray(remote.receipts) ? remote.receipts : [],
+              },
+              pharmacyId
+            );
+          }
+        }
+      } catch {
+        // Offline / transient network error: keep namespaced local data active
+      } finally {
+        if (!cancelled) {
+          setServerHydrated(true);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pharmacyId, sessionToken, onLogoutApp, initialDb.profile.defaultLowStockThreshold]);
+
+  // Persist local database (strictly namespaced by pharmacyId) and sync back to local server
+  const persistSnapshotToServer = useCallback(
+    async (snapshot: LocalDatabaseSnapshot): Promise<boolean> => {
+      try {
+        const resp = await fetch(`/api/pharmacies/${encodeURIComponent(pharmacyId)}/data`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify(snapshot),
+        });
+        if (resp.status === 401) {
+          onLogoutApp();
+          return false;
+        }
+        return resp.ok;
+      } catch {
+        // Keep local copy safely saved; will retry on next edit or reconnect
+        return false;
+      }
+    },
+    [pharmacyId, sessionToken, onLogoutApp]
+  );
+
+  // Automatically flush any unsynced local changes to cloud when internet is connected
+  const flushUnsyncedToCloud = useCallback(async () => {
+    if (isFlushingCloudRef.current) return;
+    isFlushingCloudRef.current = true;
+    try {
+      const snap = latestSnapshotRef.current;
+      if (serverDirtyRef.current) {
+        const ok = await persistSnapshotToServer(snap);
+        if (ok) serverDirtyRef.current = false;
+      }
+
+      if (!user || !navigator.onLine) return;
+
+      if (pendingCloudMetaRef.current) {
+        try {
+          await cloudSaveProfile(user.uid, snap.profile);
+          await cloudSaveCatalog(user.uid, snap.catalog, snap.catalogVersion);
+          pendingCloudMetaRef.current = false;
+        } catch {
+          return;
+        }
+      }
+
+      const unsyncedSheets = Object.values(snap.sheets).filter((s) => !s.syncedToCloud);
+      for (const sheet of unsyncedSheets) {
+        if (!navigator.onLine || !auth.currentUser) return;
+        try {
+          await cloudSaveDailySheet(auth.currentUser.uid, sheet);
+          setSheets((prev) =>
+            prev[sheet.dateKey]
+              ? { ...prev, [sheet.dateKey]: { ...prev[sheet.dateKey], syncedToCloud: true } }
+              : prev
+          );
+        } catch {
+          return;
+        }
+      }
+
+      const unsyncedReceipts = snap.receipts.filter((r) => !r.syncedToCloud);
+      for (const rcpt of unsyncedReceipts) {
+        if (!navigator.onLine || !auth.currentUser) return;
+        try {
+          await cloudSaveReceipt(auth.currentUser.uid, rcpt);
+          setReceipts((prev) =>
+            prev.map((r) => (r.id === rcpt.id ? { ...r, syncedToCloud: true } : r))
+          );
+        } catch {
+          return;
+        }
+      }
+    } finally {
+      isFlushingCloudRef.current = false;
+    }
+  }, [user, persistSnapshotToServer]);
+
+  const firstRenderRef = useRef(true);
   useEffect(() => {
     const snapshot: LocalDatabaseSnapshot = {
       version: CATALOG_BASELINE_VERSION,
@@ -166,8 +435,39 @@ function InventoryWorkspace() {
       sheets,
       receipts,
     };
-    saveLocalDatabase(snapshot);
-  }, [profile, catalog, catalogVersion, sheets, receipts]);
+    // Always save immediately to localhost browser storage (works 100% offline)
+    saveLocalDatabase(snapshot, pharmacyId);
+
+    if (firstRenderRef.current) {
+      firstRenderRef.current = false;
+      return;
+    }
+    if (!serverHydrated) {
+      return;
+    }
+    serverDirtyRef.current = true;
+    if (serverSaveTimerRef.current) {
+      window.clearTimeout(serverSaveTimerRef.current);
+    }
+    serverSaveTimerRef.current = window.setTimeout(async () => {
+      const ok = await persistSnapshotToServer(snapshot);
+      if (ok) serverDirtyRef.current = false;
+    }, 600);
+    return () => {
+      if (serverSaveTimerRef.current) {
+        window.clearTimeout(serverSaveTimerRef.current);
+      }
+    };
+  }, [profile, catalog, catalogVersion, sheets, receipts, pharmacyId, serverHydrated, persistSnapshotToServer]);
+
+  // Auto-sync pending changes to cloud whenever internet connects or user signs in
+  useEffect(() => {
+    if (!serverHydrated || !isOnline || !user) return;
+    const timer = window.setTimeout(() => {
+      flushUnsyncedToCloud();
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [serverHydrated, isOnline, user, flushUnsyncedToCloud]);
 
   // Combined date index (local sheets + cloud year-by-year index)
   const dateIndex = useMemo(() => {
@@ -178,7 +478,7 @@ function InventoryWorkspace() {
     return merged;
   }, [cloudDateIndex, sheets]);
 
-  // Resolve current date's DailySheet (auto carry-forward previous day's closing stock if new date)
+  // Resolve most recent prior day with actual closing stock (skips missing or blank days like Sunday)
   const previousSheet = useMemo(
     () => findMostRecentPreviousSheet(selectedDate, sheets),
     [selectedDate, sheets]
@@ -186,7 +486,21 @@ function InventoryWorkspace() {
 
   const currentSheet: DailySheet = useMemo(() => {
     const existing = sheets[selectedDate];
-    if (existing) return existing;
+    if (existing) {
+      // Auto-shift last recorded closing stock into opening even if an existing sheet
+      // was opened before Saturday's closing stock arrived or after a missing Sunday.
+      if (previousSheet && existing.previousDateKey !== previousSheet.dateKey) {
+        const { sheets: reconciled } = reconcileOpeningChain(
+          { ...sheets, [selectedDate]: existing },
+          catalog,
+          profile.defaultLowStockThreshold
+        );
+        if (reconciled[selectedDate]) {
+          return reconciled[selectedDate];
+        }
+      }
+      return existing;
+    }
     const carryEntries = buildCarryForwardEntries(previousSheet);
     return buildDailySheetSnapshot(
       selectedDate,
@@ -214,19 +528,19 @@ function InventoryWorkspace() {
       setSelectedDate(dateKey);
       if (authReady && user && !sheets[dateKey] && cloudDateIndex[dateKey]) {
         try {
-          setIsSyncing(true);
           const remote = await cloudFetchDailySheetByDate(user.uid, dateKey);
           if (remote) {
-            setSheets((prev) => ({ ...prev, [dateKey]: remote }));
+            setSheets((prev) => {
+              const merged = { ...prev, [dateKey]: remote };
+              return reconcileOpeningChain(merged, catalog, profile.defaultLowStockThreshold).sheets;
+            });
           }
         } catch (err) {
           showToast(err instanceof Error ? err.message : 'Unable to fetch historical date.', 'err');
-        } finally {
-          setIsSyncing(false);
         }
       }
     },
-    [authReady, user, sheets, cloudDateIndex, showToast]
+    [authReady, user, sheets, cloudDateIndex, catalog, profile.defaultLowStockThreshold, showToast]
   );
 
   const scheduleCloudSheetSave = useCallback(
@@ -363,14 +677,16 @@ function InventoryWorkspace() {
       const nextVersion = catalogVersion + 1;
       setCatalog(nextCatalog);
       setCatalogVersion(nextVersion);
-      if (user) {
-        cloudSaveCatalog(user.uid, nextCatalog, nextVersion).catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Failed to sync catalog.', 'err');
+      if (user && isOnline) {
+        cloudSaveCatalog(user.uid, nextCatalog, nextVersion).catch(() => {
+          pendingCloudMetaRef.current = true;
         });
+      } else {
+        pendingCloudMetaRef.current = true;
       }
       showToast(`Added "${input.name}" alphabetically under ${input.category}.`);
     },
-    [catalog, catalogVersion, user, showToast]
+    [catalog, catalogVersion, user, isOnline, showToast]
   );
 
   const handleUpdateCatalogItem = useCallback(
@@ -379,26 +695,30 @@ function InventoryWorkspace() {
       const nextVersion = catalogVersion + 1;
       setCatalog(nextCatalog);
       setCatalogVersion(nextVersion);
-      if (user) {
-        cloudSaveCatalog(user.uid, nextCatalog, nextVersion).catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Failed to sync catalog.', 'err');
+      if (user && isOnline) {
+        cloudSaveCatalog(user.uid, nextCatalog, nextVersion).catch(() => {
+          pendingCloudMetaRef.current = true;
         });
+      } else {
+        pendingCloudMetaRef.current = true;
       }
     },
-    [catalog, catalogVersion, user, showToast]
+    [catalog, catalogVersion, user, isOnline]
   );
 
   const handleUpdateProfile = useCallback(
     (nextProfile: WorkspaceProfile) => {
       setProfile(nextProfile);
-      if (user) {
-        cloudSaveProfile(user.uid, nextProfile).catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Failed to sync settings.', 'err');
+      if (user && isOnline) {
+        cloudSaveProfile(user.uid, nextProfile).catch(() => {
+          pendingCloudMetaRef.current = true;
         });
+      } else {
+        pendingCloudMetaRef.current = true;
       }
       showToast('Settings saved.');
     },
-    [user, showToast]
+    [user, isOnline, showToast]
   );
 
   const handleApplyImport = useCallback(
@@ -443,8 +763,12 @@ function InventoryWorkspace() {
         const nextVersion = catalogVersion + 1;
         setCatalog(workingCatalog);
         setCatalogVersion(nextVersion);
-        if (user) {
-          cloudSaveCatalog(user.uid, workingCatalog, nextVersion).catch(() => {});
+        if (user && isOnline) {
+          cloudSaveCatalog(user.uid, workingCatalog, nextVersion).catch(() => {
+            pendingCloudMetaRef.current = true;
+          });
+        } else {
+          pendingCloudMetaRef.current = true;
         }
       }
 
@@ -494,7 +818,7 @@ function InventoryWorkspace() {
       };
       setReceipts((prev) => [receipt, ...prev]);
 
-      if (user) {
+      if (user && isOnline) {
         cloudSaveReceipt(user.uid, receipt)
           .then(() => {
             setReceipts((prev) =>
@@ -506,7 +830,7 @@ function InventoryWorkspace() {
 
       showToast(`Imported ${receipt.itemCount} items into ${formatShortDate(selectedDate)}.`);
     },
-    [catalog, catalogVersion, currentSheet, selectedDate, profile.defaultLowStockThreshold, commitSheet, user, showToast]
+    [catalog, catalogVersion, currentSheet, selectedDate, profile.defaultLowStockThreshold, commitSheet, user, isOnline, showToast]
   );
 
   const handleDeleteReceipt = useCallback(
@@ -520,32 +844,14 @@ function InventoryWorkspace() {
     [user, showToast]
   );
 
-  const handleExplicitSave = useCallback(async () => {
-    commitSheet(currentSheet, false);
-    if (!user) {
-      showToast(`Saved ${formatShortDate(selectedDate)} locally.`);
-      return;
-    }
-    try {
-      setIsSyncing(true);
-      await cloudSaveDailySheet(user.uid, currentSheet);
-      setSheets((prev) => ({
-        ...prev,
-        [currentSheet.dateKey]: { ...currentSheet, syncedToCloud: true },
-      }));
-      showToast(`Saved ${formatShortDate(selectedDate)} locally and to cloud.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Cloud save failed.', 'err');
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [commitSheet, currentSheet, user, selectedDate, showToast]);
-
   const handlePullFromCloud = useCallback(async () => {
     if (!user) return;
     try {
-      setIsSyncing(true);
       const remote = await cloudFetchAllUserData(user.uid);
+      const activeCatalog =
+        remote.catalog && remote.catalog.length > 0 ? remote.catalog : catalog;
+      const activeThreshold =
+        remote.profile?.defaultLowStockThreshold ?? profile.defaultLowStockThreshold;
       if (remote.profile) setProfile(remote.profile);
       if (remote.catalog && remote.catalog.length > 0) {
         setCatalog(remote.catalog);
@@ -553,7 +859,10 @@ function InventoryWorkspace() {
       }
       setCloudDateIndex(remote.dateIndex);
       if (Object.keys(remote.recentSheets).length > 0) {
-        setSheets((prev) => ({ ...prev, ...remote.recentSheets }));
+        setSheets((prev) => {
+          const merged = { ...prev, ...remote.recentSheets };
+          return reconcileOpeningChain(merged, activeCatalog, activeThreshold).sheets;
+        });
       }
       if (remote.receipts.length > 0) {
         setReceipts((prev) => {
@@ -568,15 +877,12 @@ function InventoryWorkspace() {
       showToast('Synced latest data from cloud.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to pull cloud data.', 'err');
-    } finally {
-      setIsSyncing(false);
     }
-  }, [user, showToast]);
+  }, [user, catalog, profile.defaultLowStockThreshold, showToast]);
 
   const handleSyncAllToCloud = useCallback(async () => {
     if (!user) return;
     try {
-      setIsSyncing(true);
       await cloudSaveProfile(user.uid, profile);
       await cloudSaveCatalog(user.uid, catalog, catalogVersion);
       const localSheets = Object.values(sheets);
@@ -586,6 +892,7 @@ function InventoryWorkspace() {
       for (const r of receipts) {
         await cloudSaveReceipt(user.uid, r);
       }
+      pendingCloudMetaRef.current = false;
       setSheets((prev) => {
         const next: Record<string, DailySheet> = {};
         for (const [k, v] of Object.entries(prev)) {
@@ -597,8 +904,6 @@ function InventoryWorkspace() {
       showToast(`Uploaded ${localSheets.length} daily sheet(s) & ${receipts.length} receipt(s) to cloud.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cloud upload failed.', 'err');
-    } finally {
-      setIsSyncing(false);
     }
   }, [user, profile, catalog, catalogVersion, sheets, receipts, showToast]);
 
@@ -616,7 +921,14 @@ function InventoryWorkspace() {
           setCatalogVersion(remote.catalogVersion);
         }
         if (Object.keys(remote.recentSheets).length > 0) {
-          setSheets((prev) => ({ ...prev, ...remote.recentSheets }));
+          const activeCatalog =
+            remote.catalog && remote.catalog.length > 0 ? remote.catalog : catalog;
+          const activeThreshold =
+            remote.profile?.defaultLowStockThreshold ?? profile.defaultLowStockThreshold;
+          setSheets((prev) => {
+            const merged = { ...prev, ...remote.recentSheets };
+            return reconcileOpeningChain(merged, activeCatalog, activeThreshold).sheets;
+          });
         }
         if (remote.receipts.length > 0) {
           setReceipts((prev) => {
@@ -632,7 +944,7 @@ function InventoryWorkspace() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Google sign-in was cancelled.', 'err');
     }
-  }, [showToast]);
+  }, [catalog, profile.defaultLowStockThreshold, showToast]);
 
   const handleSignOut = useCallback(async () => {
     await signOut(auth);
@@ -653,17 +965,22 @@ function InventoryWorkspace() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `MedStock_Ledger_Backup_${selectedDate}.json`;
+    a.download = `MedStock_Ledger_${pharmacyId}_${selectedDate}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Downloaded full multi-year JSON backup.');
-  }, [profile, catalog, catalogVersion, sheets, receipts, selectedDate, showToast]);
+  }, [profile, catalog, catalogVersion, sheets, receipts, pharmacyId, selectedDate, showToast]);
 
   const handleImportBackup = useCallback((snapshot: LocalDatabaseSnapshot) => {
+    const reconciled = reconcileOpeningChain(
+      snapshot.sheets,
+      snapshot.catalog,
+      snapshot.profile?.defaultLowStockThreshold ?? 15
+    );
     setProfile(snapshot.profile);
     setCatalog(snapshot.catalog);
     setCatalogVersion(snapshot.catalogVersion || 1);
-    setSheets(snapshot.sheets);
+    setSheets(reconciled.sheets);
     setReceipts(snapshot.receipts || []);
   }, []);
 
@@ -760,10 +1077,29 @@ function InventoryWorkspace() {
     <div className="print-reset-shell min-h-screen flex bg-[#F6F8FA] text-slate-900">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:flex lg:flex-col w-60 shrink-0 bg-white border-r border-slate-200 sticky top-0 h-screen">
-        <div className="h-16 px-5 border-b border-slate-200 flex items-center">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+        <div className="px-5 py-3.5 border-b border-slate-200 space-y-2">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap block">
             MedStock Ledger
           </span>
+          {onSwitchPharmacy ? (
+            <select
+              value={pharmacyId}
+              onChange={(e) => onSwitchPharmacy(e.target.value as PharmacyId)}
+              className="w-full px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-lg focus:outline-none"
+              aria-label="Switch pharmacy view"
+            >
+              {PHARMACIES.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5">
+              <Building2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{PHARMACY_MAP[pharmacyId].name}</span>
+            </div>
+          )}
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
@@ -787,15 +1123,18 @@ function InventoryWorkspace() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 space-y-2">
-          <p className="text-[11px] text-slate-500 font-mono tabular-nums">
-            {Object.keys(dateIndex).length} days · {receipts.length} receipts
-          </p>
+        <div className="p-4 border-t border-slate-200 space-y-2.5">
+          <div className="text-[11px] text-slate-600 space-y-0.5">
+            <p className="font-semibold text-slate-900 truncate">{authUser.displayName}</p>
+            <p className="text-slate-500 font-mono tabular-nums">
+              {Object.keys(dateIndex).length} days · {receipts.length} receipts
+            </p>
+          </div>
           {authReady && !user ? (
             <button
               type="button"
               onClick={handleSignIn}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap"
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors whitespace-nowrap"
             >
               <Cloud className="w-3.5 h-3.5" />
               Connect Cloud Sync
@@ -805,6 +1144,14 @@ function InventoryWorkspace() {
               Cloud: {user.email}
             </div>
           ) : null}
+          <button
+            type="button"
+            onClick={onLogoutApp}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign Out
+          </button>
         </div>
       </aside>
 
@@ -812,17 +1159,39 @@ function InventoryWorkspace() {
       {mobileMenuOpen && (
         <div className="no-print fixed inset-0 z-50 lg:hidden flex">
           <div className="w-64 bg-white h-full border-r border-slate-200 flex flex-col">
-            <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between">
-              <span className="font-display text-base font-bold text-slate-900">MedStock Ledger</span>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="p-1.5 text-slate-500"
-              >
-                <X className="w-5 h-5" />
-              </button>
+            <div className="px-4 py-3 border-b border-slate-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-display text-base font-bold text-slate-900">MedStock Ledger</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="p-1.5 text-slate-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              {onSwitchPharmacy ? (
+                <select
+                  value={pharmacyId}
+                  onChange={(e) => {
+                    onSwitchPharmacy(e.target.value as PharmacyId);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full px-2.5 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-lg"
+                >
+                  {PHARMACIES.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5 truncate">
+                  {PHARMACY_MAP[pharmacyId].name}
+                </div>
+              )}
             </div>
-            <nav className="p-3 space-y-1">
+            <nav className="flex-1 p-3 space-y-1">
               {navItems.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -840,6 +1209,20 @@ function InventoryWorkspace() {
                 </button>
               ))}
             </nav>
+            <div className="p-4 border-t border-slate-200 space-y-2">
+              <p className="text-xs font-medium text-slate-900 truncate">{authUser.displayName}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onLogoutApp();
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            </div>
           </div>
           <div
             className="flex-1 bg-slate-900/30"
@@ -861,9 +1244,14 @@ function InventoryWorkspace() {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <h1 className="text-sm sm:text-base font-semibold text-slate-900 whitespace-nowrap truncate">
-              {activeTitle}
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-sm sm:text-base font-semibold text-slate-900 whitespace-nowrap truncate">
+                {activeTitle}
+              </h1>
+              <p className="text-[11px] text-teal-700 font-medium truncate leading-tight lg:hidden">
+                {PHARMACY_MAP[pharmacyId].name}
+              </p>
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -905,19 +1293,6 @@ function InventoryWorkspace() {
                 Today
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={handleExplicitSave}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              aria-label="Save daily sheet"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
-                {isSyncing ? 'Saving...' : user ? 'Save & Sync' : 'Save'}
-              </span>
-            </button>
           </div>
         </header>
 
@@ -1061,6 +1436,9 @@ function InventoryWorkspace() {
               onExportBackup={handleExportBackup}
               onImportBackup={handleImportBackup}
               onLoadManualBaseline={handleLoadManualBaseline}
+              authRole={authUser.role}
+              sessionToken={sessionToken}
+              onNotify={showToast}
             />
           )}
         </main>

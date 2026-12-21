@@ -172,3 +172,21 @@
 .print-only {
   display: none;
 }
+
+@keyframes nfe-marquee-rtl {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.nfe-marquee-track {
+  display: flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  width: max-content;
+  animation: nfe-marquee-rtl 38s linear infinite !important;
+  will-change: transform;
+}

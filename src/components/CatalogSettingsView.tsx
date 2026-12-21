@@ -7,6 +7,8 @@ import {
   LocalDatabaseSnapshot,
   WorkspaceProfile,
 } from '../types/inventory';
+import { AuthRole } from '../types/pharmacies';
+import { PharmacyUsersPanel } from './PharmacyUsersPanel';
 
 interface CatalogSettingsViewProps {
   profile: WorkspaceProfile;
@@ -31,6 +33,9 @@ interface CatalogSettingsViewProps {
   onExportBackup: () => void;
   onImportBackup: (snapshot: LocalDatabaseSnapshot) => void;
   onLoadManualBaseline: () => void;
+  authRole?: AuthRole;
+  sessionToken?: string | null;
+  onNotify?: (text: string, tone?: 'ok' | 'err') => void;
 }
 
 export const CatalogSettingsView: React.FC<CatalogSettingsViewProps> = ({
@@ -50,6 +55,9 @@ export const CatalogSettingsView: React.FC<CatalogSettingsViewProps> = ({
   onExportBackup,
   onImportBackup,
   onLoadManualBaseline,
+  authRole,
+  sessionToken,
+  onNotify,
 }) => {
   const backupInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
@@ -125,6 +133,13 @@ export const CatalogSettingsView: React.FC<CatalogSettingsViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {authRole === 'admin' && sessionToken && (
+        <PharmacyUsersPanel
+          sessionToken={sessionToken}
+          onNotify={(text, tone) => onNotify?.(text, tone)}
+        />
+      )}
+
       {/* Cloud Sync & Multi-Year Backup */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 min-w-0">
